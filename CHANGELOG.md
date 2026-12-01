@@ -3,6 +3,19 @@
 Earlier release notes: `CHANGELOG_v1.2.0.md`. Finding IDs (R1 …, L1 …) refer to
 the September 2026 publication audit; each has an entry in `DECISIONS.md`.
 
+## EpiFlow D3 v1.7.2 — 2026-12-01
+
+Hotfix. 1.7.1 on the droplet could not create a session: every upload and
+the demo returned "500 - Internal server error".
+
+### Fixed
+- **S1 (follow-up)** `generate_session_id()` opened `/dev/urandom` with a plain
+  `file()` connection. That worked on macOS (where the tests ran) and failed in
+  the Linux container, and neither fallback package is in the image. It now
+  opens the device with `raw = TRUE`, then tries `readBin()` on the path, then
+  the kernel's random UUID, then sodium / openssl. Lesson recorded in
+  DECISIONS.md: the test suite must run inside the built image before a deploy.
+
 ## EpiFlow D3 v1.7.1 — 2026-12-01
 
 Security and upload pass (findings S1–S5, U1–U5, D1; `DECISIONS.md`). No

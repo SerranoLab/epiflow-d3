@@ -1706,6 +1706,15 @@ Rejected alternative. Defaulting the DNA cofactor silently.
 Backing. User report, 1 Dec 2026.
 Verification. Browser: upload the dTAG export; the DNA row is empty with the note; the preview asks for a cofactor; entering 600 draws it. `test_import_headless.R` unchanged.
 
+## S1 follow-up — session ids failed in the Linux container (1.7.2)
+Status: done (2026-12-01), verified in the image before the rebuild (see Verification)
+
+What happened. 1.7.1 passed every test on macOS and broke production: `file("/dev/urandom", "rb")` fails on Linux for a character device unless `raw = TRUE`, and the sodium / openssl fallbacks are not in the image, so `generate_session_id()` stopped and every upload and the demo returned 500. Outage from the 1.7.1 deploy (about 20:20 UTC) until 1.7.2.
+What changes. Four sources in order: raw connection, `readBin()` on the path, `/proc/sys/kernel/random/uuid`, sodium / openssl.
+Cost. None.
+Process change. Run `test_security_upload.R` (and any new test) inside the built image, as the container's user, before `docker compose up`. A local pass on macOS is not a pass on the droplet. Add to the deploy flow in HANDOFF.md and to CI when it exists.
+Verification. `docker run --rm --user 10001 -v $PWD/api/R:/x:ro epiflow-d3-api Rscript -e 'setwd("/x"); source("helpers.R"); cat(generate_session_id("s_"), "\n")'` prints an id; after the rebuild the demo loads.
+
 ---
 
 ## Template for the next entry

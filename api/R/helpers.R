@@ -56,22 +56,34 @@ palette_options <- list(
 #' scheme, which was guessable (and session ids are effectively bearer tokens
 #' for the in-memory data store).
 generate_session_id <- function(prefix = "s_") {
-  # S1: 16 bytes from the operating system's entropy pool, hex-encoded (32
-  # characters, 128 bits). Never R's own generator: the app calls set.seed()
-  # with fixed seeds (example data, ingest downsample, UMAP, clustering), so a
+  # S1: 128 bits from the operating system's entropy pool, hex-encoded (32
+  # characters). Never R's own generator: the app calls set.seed() with fixed
+  # seeds (example data, ingest downsample, UMAP, clustering), so a
   # sample()-based id is a fixed, computable string after any of those calls.
-  bytes <- raw(0)
-  con <- tryCatch(file("/dev/urandom", "rb"), error = function(e) NULL, warning = function(w) NULL)
-  if (!is.null(con)) {
-    bytes <- tryCatch(readBin(con, "raw", 16L), error = function(e) raw(0))
-    close(con)
+  # Sources, in order (1.7.2: the first release read /dev/urandom through a
+  # plain file() connection, which fails on Linux for a character device; the
+  # documented way is raw = TRUE):
+  #   1. /dev/urandom through a raw connection
+  #   2. /dev/urandom through readBin() on the path
+  #   3. the Linux kernel's random UUID (/proc/sys/kernel/random/uuid, 122 random bits)
+  #   4. the sodium or openssl package
+  hex <- function(b) paste(sprintf("%02x", as.integer(b)), collapse = "")
+  try_bytes <- function(f) {
+    b <- tryCatch(suppressWarnings(f()), error = function(e) raw(0))
+    if (is.raw(b) && length(b) == 16L) b else NULL
   }
-  if (length(bytes) != 16L) {
-    bytes <- if (requireNamespace("sodium", quietly = TRUE)) sodium::random(16L)
-             else if (requireNamespace("openssl", quietly = TRUE)) openssl::rand_bytes(16L)
-             else stop("No secure random source for session ids (/dev/urandom, sodium or openssl).")
-  }
-  paste0(prefix, paste(sprintf("%02x", as.integer(bytes)), collapse = ""))
+  b <- try_bytes(function() {
+    con <- file("/dev/urandom", "rb", raw = TRUE); on.exit(close(con))
+    readBin(con, "raw", 16L)
+  })
+  if (is.null(b)) b <- try_bytes(function() readBin("/dev/urandom", "raw", 16L))
+  if (!is.null(b)) return(paste0(prefix, hex(b)))
+  u <- tryCatch(suppressWarnings(readLines("/proc/sys/kernel/random/uuid", n = 1L)), error = function(e) character(0))
+  u <- gsub("[^0-9a-f]", "", tolower(u))
+  if (length(u) == 1L && nchar(u) == 32L) return(paste0(prefix, u))
+  if (requireNamespace("sodium", quietly = TRUE)) return(paste0(prefix, hex(sodium::random(16L))))
+  if (requireNamespace("openssl", quietly = TRUE)) return(paste0(prefix, hex(openssl::rand_bytes(16L))))
+  stop("No secure random source for session ids (/dev/urandom, kernel uuid, sodium or openssl).")
 }
 
 #' Strip a session id down to lookup/filesystem-safe characters. Returns "" when
