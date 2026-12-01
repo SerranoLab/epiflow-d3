@@ -49,8 +49,59 @@ omiq_role <- function(column, clean, is_numeric) {
   "phenotypic"
 }
 
+# U3: the browser gzips the export before sending it. A gzip file (magic bytes
+# 1f 8b) is decompressed to disk in 16 MB chunks, in place; any other file is
+# left alone. The decompressed size is bounded (EPIFLOW_MAX_IMPORT_MB, default
+# 1024) so a small crafted upload cannot fill the disk. Returns TRUE when the
+# file was decompressed.
+omiq_gunzip_in_place <- function(path) {
+  con <- file(path, "rb"); magic <- readBin(con, "raw", 2L); close(con)
+  if (length(magic) < 2L || !identical(magic, as.raw(c(0x1f, 0x8b)))) return(FALSE)
+  max_bytes <- suppressWarnings(as.numeric(Sys.getenv("EPIFLOW_MAX_IMPORT_MB", "1024"))) * 1024^2
+  if (!is.finite(max_bytes) || max_bytes <= 0) max_bytes <- Inf
+  tmp <- paste0(path, ".unz")
+  inp <- gzfile(path, "rb"); out <- file(tmp, "wb")
+  total <- 0; ok <- FALSE
+  on.exit({ try(close(inp), silent = TRUE); try(close(out), silent = TRUE); if (!ok) unlink(tmp) }, add = TRUE)
+  repeat {
+    chunk <- readBin(inp, "raw", 16L * 1024L^2)
+    if (!length(chunk)) break
+    total <- total + length(chunk)
+    if (total > max_bytes) stop(sprintf("the export is larger than %.0f MB once decompressed", max_bytes / 1024^2))
+    writeBin(chunk, out)
+  }
+  close(inp); close(out)
+  if (!file.rename(tmp, path)) { file.copy(tmp, path, overwrite = TRUE); unlink(tmp) }
+  ok <- TRUE
+  TRUE
+}
+
+# U4: the export is parsed once per upload. data.table::fread when the package
+# is installed (utils::read.csv otherwise, and as the fallback if fread fails);
+# for a file in the session temp directory the parsed frame is cached beside
+# it (<path>.parsed.rds, uncompressed) and every later step (inspect, each
+# cell-cycle preview, the run) reads the cache. Files elsewhere (fixtures in
+# the repo, tests) are never cached, so nothing is written next to them.
+.omiq_parse_export <- function(path) {
+  if (requireNamespace("data.table", quietly = TRUE)) {
+    df <- tryCatch(data.table::fread(path, check.names = FALSE, stringsAsFactors = FALSE, data.table = FALSE,
+                                     integer64 = "double", na.strings = "NA", showProgress = FALSE),
+                   error = function(e) NULL)
+    if (is.data.frame(df)) return(df)
+  }
+  utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
+}
 omiq_read_export <- function(path, nrows = -1) {
-  utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE, nrows = nrows)
+  if (nrows >= 0) return(utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE, nrows = nrows))
+  in_tmp <- startsWith(normalizePath(path, mustWork = FALSE), normalizePath(tempdir(), mustWork = FALSE))
+  cache <- paste0(path, ".parsed.rds")
+  if (in_tmp && file.exists(cache) && isTRUE(file.mtime(cache) >= file.mtime(path))) {
+    df <- tryCatch(readRDS(cache), error = function(e) NULL)
+    if (is.data.frame(df)) return(df)
+  }
+  df <- .omiq_parse_export(path)
+  if (in_tmp) tryCatch(saveRDS(df, cache, compress = FALSE), error = function(e) NULL)
+  df
 }
 
 # One row per column of the export: column, primary, secondary, clean_name,

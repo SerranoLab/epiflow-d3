@@ -234,9 +234,22 @@ const ImportPanel = (() => {
     message('');
     App.showLoading('Uploading the export…');
     try {
+      // U3: gzip the export in the browser (a CSV of numbers shrinks about 4x); the server decompresses it.
+      const mb = b => Math.max(1, Math.round(b / 1048576));
+      let rawSend = raw;
+      if (raw.size > 5 * 1048576 && typeof CompressionStream !== 'undefined' && !/\.gz$/i.test(raw.name)) {
+        App.showLoading(`Compressing the export (${mb(raw.size)} MB)…`);
+        try {
+          const gz = await new Response(raw.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+          rawSend = new File([gz], raw.name + '.gz', { type: 'application/octet-stream' });
+        } catch (_) { rawSend = raw; }
+      }
       const fd = new FormData();
-      fd.append('raw', raw); if (scaling) fd.append('scaling', scaling); fd.append('sample_sheet', sheet); fd.append('declared_scale', declared);
-      const up = await EpiFlowAPI.importUpload(fd);
+      fd.append('raw', rawSend); if (scaling) fd.append('scaling', scaling); fd.append('sample_sheet', sheet); fd.append('declared_scale', declared);
+      App.showLoading(`Uploading the export (${mb(rawSend.size)} MB)…`);
+      const up = await EpiFlowAPI.importUpload(fd, (sent, total) => App.showLoading(sent < total
+        ? `Uploading the export… ${Math.round(100 * sent / total)} % of ${mb(total)} MB`
+        : 'Upload complete. The server is saving the file…'));
       state.importId = up.import_id;
       App.showLoading('Inspecting channels, files and the sample sheet…');
       const ins = await EpiFlowAPI.importInspect(state.importId);
@@ -244,7 +257,11 @@ const ImportPanel = (() => {
       renderPreview(ins); renderCofactors(ins); prepareCellCycle(ins); prepareRun(ins);
       ['imp-step-preview', 'imp-step-cof', 'imp-step-cc', 'imp-step-run'].forEach(id => show(id, true));
       setStep(1);
-      ensureArray(ins.warnings).forEach(w => message(w, 'warning'));
+      // U2: say before the run that the loader thins a file above the ingest cap.
+      const notes = ensureArray(ins.warnings).slice();
+      const cap = Number(ins.ingest_cap) || 0, nFiles = Math.max(1, ensureArray(ins.files).length);
+      if (cap > 0 && Number(ins.n_rows) > cap) notes.unshift(`This export has ${Number(ins.n_rows).toLocaleString()} cells; EpiFlow analyses at most ${cap.toLocaleString()} and keeps a random subset above that (seed 42, recorded in the file). To choose the cells yourself, export at most ${Math.floor(cap / nFiles).toLocaleString()} cells per file from OmiQ.`);
+      if (notes.length) message(notes.join(' · '), 'warning');
     } catch (err) { message(err.message); }
     finally { App.hideLoading(); }
   }

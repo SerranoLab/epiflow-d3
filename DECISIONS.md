@@ -1666,6 +1666,16 @@ Not done, on purpose. No login (a product decision: the tool is public for the p
 Backing. Security review 2026-12-01.
 Verification. `docker compose exec web nginx -t`; `curl -sI https://epiflow.serranolab.org | grep -i strict`.
 
+## U1–U5 — Import upload: gzip in the browser, one parse per upload, the ingest cap stated up front
+Status: done (2026-12-01), pending test run
+
+What changes. The Import tab gzips the export in the browser (`CompressionStream`; skipped below 5 MB, for a `.gz` file, or in a browser without it) and shows upload progress. The server decompresses to disk in chunks with a size bound (`EPIFLOW_MAX_IMPORT_MB`, default 1024). `omiq_read_export()` uses `data.table::fread` when installed and caches the parsed frame beside an uploaded file, so inspect, every cell-cycle preview and the run read the cache instead of re-parsing the CSV (R45's double read goes away with it). Inspect returns `ingest_cap`, and the tab warns when the export exceeds it, with the per-file count that fits.
+Benefit. Measured on the dTAG titration export (12 files): 122.9 MB CSV is 31 MB gzipped; the 205.7 MB full export (above nginx's 200 MB limit, so it could not upload at all) is 51 MB. Parsing drops from four or more `read.csv` passes per import to one `fread`.
+Cost. `fread` and `read.csv` can type a column differently in edge cases; `test_security_upload.R` block 4 compares the two on the NPC fixture, and `read.csv` remains the fallback. The cache roughly doubles an import's temp disk use until the session is evicted (S3 now deletes it). Compression takes a few seconds of browser CPU.
+Rejected alternative. Chunked / resumable upload: more moving parts than the measured problem needs once the file is 4x smaller.
+Backing. Upload review 2026-12-01 (project doc audit-2026-12-01-upload-security). Timings on the droplet not yet measured.
+Verification. `test_security_upload.R` blocks 3 and 4; then time the Lower N export on the droplet before and after.
+
 ---
 
 ## Template for the next entry

@@ -1584,6 +1584,9 @@ function(req, res) {
     if (!is.null(err) && k == "scaling" && declared == "scaled") { paths$scaling <- NULL; next }
     if (!is.null(err)) { unlink(dir, recursive = TRUE); res$status <- 400; return(list(error = paste0("Form field '", k, "': ", err, ". Upload the OmiQ export, the Scaling CSV and the sample sheet."))) }
   }
+  # U3: a gzip-compressed export (the browser compresses before sending) is decompressed here.
+  gz <- tryCatch(omiq_gunzip_in_place(paths$raw), error = function(e) e)
+  if (inherits(gz, "error")) { unlink(dir, recursive = TRUE); res$status <- 400; return(list(error = paste("The export could not be decompressed:", conditionMessage(gz)))) }
   import_id <- generate_session_id("imp_")
   data_store[[import_id]] <- list(kind = "import", dir = dir, paths = paths, declared_scale = declared,
                                   created = Sys.time(), last_access = Sys.time())
@@ -1603,6 +1606,8 @@ function(import_id, req) {
                   error = function(e) list(error = paste("Inspect failed:", e$message)))
   if (is.null(res$error)) {
     res$import_id <- import_id
+    # U2: the loader keeps at most this many cells; the tab says so before the run.
+    res$ingest_cap <- suppressWarnings(as.integer(Sys.getenv("EPIFLOW_MAX_CELLS_INGEST", "500000")))
     res$sheet_template <- omiq_sheet_template(res$files$file)
     data_store[[sanitize_session_id(import_id)]]$inspect <- res[setdiff(names(res), "sheet_template")]
   }
