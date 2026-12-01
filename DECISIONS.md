@@ -1636,6 +1636,16 @@ Rejected alternative. Backtick-quoting inside `as.formula(paste(...))`: a name c
 Backing. Security review 2026-12-01. This was the only formula in `api/R` assembled from strings.
 Verification. `test_security_upload.R` block 2 (static: no `as.formula(paste(` left in `api/R`).
 
+## S3 — Uploaded files and import directories are deleted when no longer needed
+Status: done (2026-12-01), pending test run
+
+What changes. `/api/upload` and `/api/example` delete their temp `.rds` on exit (the session is held in memory). Evicting a session (idle TTL or the 100-session bound) goes through `.drop_sessions()`, which also deletes an import's temp directory. A rejected import upload removes its directory.
+Benefit. Disk use on the droplet no longer grows with every upload until the next container rebuild (one import of a 700k-cell export left roughly 250 MB behind).
+Cost. An import idle for longer than `EPIFLOW_SESSION_TTL_MIN` (45 min) loses its files as well as its session; before, only the session was lost, so nothing usable is given up.
+Rejected alternative. A cron job on the host: outside the repo, and blind to which imports are live.
+Backing. Security review 2026-12-01.
+Verification. `test_security_upload.R` block 5 (`.drop_sessions` removes the directory).
+
 ---
 
 ## Template for the next entry

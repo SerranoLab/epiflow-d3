@@ -125,6 +125,7 @@ function(req, res) {   # R10: res must be a parameter for the 400 below to be re
 
   # Save uploaded file temporarily
   tmp_path <- tempfile(fileext = ".rds")
+  on.exit(unlink(tmp_path), add = TRUE)   # S3: the session lives in memory; the temp copy goes
   
   file_data <- body$file
   
@@ -271,6 +272,7 @@ function(req) {
   # Save to a tempfile and route through load_epiflow_data() so the example
   # uses the exact same validation/normalization path as a real upload.
   tmp_path <- tempfile(fileext = ".rds")
+  on.exit(unlink(tmp_path), add = TRUE)   # S3: the session lives in memory; the temp copy goes
   saveRDS(example_df, tmp_path)
 
   result <- tryCatch(load_epiflow_data(tmp_path),
@@ -1474,6 +1476,19 @@ get_session <- function(session_id) {
   NULL
 }
 
+# S3: drop sessions and delete what they left on disk. An import session owns
+# a temp directory (raw.csv, its parsed cache, result.rds); removing only the
+# data_store entry left those files until the container was rebuilt.
+.drop_sessions <- function(ids) {
+  for (k in ids) {
+    d <- data_store[[k]]$dir
+    if (is.character(d) && length(d) == 1 && grepl("^epiflow_import_", basename(d)) && dir.exists(d))
+      unlink(d, recursive = TRUE, force = TRUE)
+  }
+  if (length(ids)) rm(list = ids, envir = data_store)
+  invisible(NULL)
+}
+
 #' Bound in-memory data store size (DoS guard): when the number of sessions
 #' exceeds max_sessions, drop the oldest by creation time.
 prune_data_store <- function(max_sessions = 100) {
@@ -1484,7 +1499,7 @@ prune_data_store <- function(max_sessions = 100) {
     if (is.null(ct)) 0 else as.numeric(ct)
   }, numeric(1))
   drop <- ids[order(created)][seq_len(length(ids) - max_sessions)]
-  if (length(drop)) rm(list = drop, envir = data_store)
+  if (length(drop)) .drop_sessions(drop)
   invisible(NULL)
 }
 
@@ -1504,7 +1519,7 @@ prune_idle_sessions <- function(ttl_min = NULL) {
     !is.null(la) && as.numeric(la) < cutoff
   }, ids)
   if (length(stale)) {
-    rm(list = stale, envir = data_store)
+    .drop_sessions(stale)
     cat(sprintf("Pruned %d idle session(s) (idle > %g min).\n", length(stale), ttl_min))
   }
   invisible(NULL)
@@ -1568,7 +1583,7 @@ function(req, res) {
     err <- .save_upload_part(body[[k]], paths[[k]])
     # The Scaling CSV is optional only for a declared-scaled export (values are then kept, cofactor unknown).
     if (!is.null(err) && k == "scaling" && declared == "scaled") { paths$scaling <- NULL; next }
-    if (!is.null(err)) { res$status <- 400; return(list(error = paste0("Form field '", k, "': ", err, ". Upload the OmiQ export, the Scaling CSV and the sample sheet."))) }
+    if (!is.null(err)) { unlink(dir, recursive = TRUE); res$status <- 400; return(list(error = paste0("Form field '", k, "': ", err, ". Upload the OmiQ export, the Scaling CSV and the sample sheet."))) }
   }
   import_id <- generate_session_id("imp_")
   data_store[[import_id]] <- list(kind = "import", dir = dir, paths = paths, declared_scale = declared,
