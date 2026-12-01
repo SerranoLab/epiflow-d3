@@ -8,7 +8,11 @@
 // the placeholder divs below.
 // ============================================================================
 (function () {
-  const API_BASE = window.location.hostname === 'localhost' ? 'http://localhost:8000' : '';
+  // R47: the API address comes from api.js (any loopback host -> port 8000;
+  // same origin elsewhere). This file used to carry its own rule that knew
+  // only "localhost": opened at http://127.0.0.1:8080 the tab posted to the
+  // static file server, which answered with an HTML error page.
+  const BASE = (typeof API_BASE !== 'undefined') ? API_BASE : '';
   const H = (typeof TitrationHelp !== 'undefined') ? TitrationHelp : { metrics: {}, flags: {}, quality: {}, controls: {} };
 
   const arr = v => (v == null ? [] : Array.isArray(v) ? v : [v]);
@@ -23,15 +27,20 @@
     return `<span class="tt-help" data-tip="${esc(text)}">?</span>`;
   }
 
+  // R47: every answer goes through TitrationIO.readResponse, which names the
+  // status code and the endpoint when the body is not JSON or the status is
+  // not 2xx, instead of surfacing a JSON parse error.
   async function post(path, body) {
-    const resp = await fetch(`${API_BASE}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body || {})
-    });
-    const data = await resp.json();
-    if (data && data.error) throw new Error(data.error);
-    return data;
+    let resp;
+    try {
+      resp = await fetch(`${BASE}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body || {})
+      });
+    } catch (err) { throw TitrationIO.networkError(path, BASE, err); }
+    const text = await resp.text();
+    return TitrationIO.readResponse(resp.status, resp.statusText, text, path);
   }
 
   const TitrationPanel = {
@@ -98,6 +107,7 @@
         .tit-flag{font-size:11.5px;background:#fff7ed;border:1px solid #fed7aa;color:#7a3d00;
           padding:3px 7px;border-radius:4px;}
         .tit-status{font-size:12px;color:var(--text-secondary);margin:4px 0 0;}
+        .tit-status .tit-note{margin-top:4px;padding:5px 8px;border-left:3px solid #f59e0b;background:#fffbeb;color:#92400e;border-radius:4px;}
         .tit-picker{font-size:12px;color:var(--text-secondary);}
         #panel-titration .panel-header{flex-wrap:wrap;row-gap:8px;}
         #panel-titration .panel-controls{flex-wrap:wrap;justify-content:flex-end;gap:8px 12px;}
@@ -296,17 +306,15 @@
       status.textContent = 'Checking controls…';
       post(`/api/controls/detect/${EpiFlowAPI.sessionId}`, { pos_ids: pos })
         .then(res => {
-          const c = res.controls || {};
-          const rn = res.recommended_negative || {};
-          const q = res.quality || {};
-          const bits = [];
-          bits.push(`Blank floor: ${c.blank ? 'yes' : 'no'}`);
-          bits.push(`FMO: ${c.fmo ? 'yes' : 'no'}`);
-          if (rn.type && rn.type !== 'none')
-            bits.push(`auto-negative: ${rn.type}${q.verdict ? ' (' + q.verdict + ')' : ''}`);
-          status.textContent = bits.join('  ·  ');
+          // R47: say what does not apply to this file (no concentration series, no negative) instead of failing later.
+          const st = TitrationIO.controlsStatus(res);
+          status.innerHTML = esc(st.text) + st.notes.map(n => `<div class="tit-note">${esc(n)}</div>`).join('');
         })
-        .catch(err => { status.textContent = 'Controls check: ' + err.message; });
+        .catch(err => {
+          status.textContent = TitrationIO.notApplicable(err.message)
+            ? `The titration sweep does not apply to this file: ${err.message}`
+            : 'Controls check: ' + err.message;
+        });
     },
 
     async run() {
