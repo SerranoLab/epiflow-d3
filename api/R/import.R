@@ -136,6 +136,21 @@ omiq_scaling <- function(path) {
              cofactor = cof, stringsAsFactors = FALSE)
 }
 
+# The Scaling CSV row for one export column (D1 / R41): the literal
+# Primary___Secondary key first; when that fails, the primary name alone,
+# provided exactly one Scaling row carries it (OmiQ can show a different
+# secondary label in the two exports, e.g. "DNA" vs "DNA Content"). No match
+# returns a zero-row frame, so `nrow(sc) > 0` means what it says.
+omiq_scaling_row <- function(col, scaling) {
+  i <- match(col, scaling$key)
+  if (is.na(i)) {
+    prim <- strsplit(as.character(col), OMIQ_SEP, fixed = TRUE)[[1]][1]
+    j <- which(scaling$primary == prim)
+    if (length(j) == 1) i <- j
+  }
+  if (is.na(i)) scaling[0, , drop = FALSE] else scaling[i, , drop = FALSE]
+}
+
 # ---- density helpers (ported from the Shiny converter, with the debris guard) ----
 # Prominent peaks of a density: local maxima at or above `prominence` × the
 # tallest. The two TALLEST prominent peaks are returned ordered by position,
@@ -262,7 +277,7 @@ omiq_cofactor_table <- function(df, channels, scaling, blank_file = NULL, file_c
   blank_rows <- if (!is.null(blank_file) && !is.null(file_col)) df[[file_col]] == blank_file else rep(FALSE, nrow(df))
   rows <- lapply(seq_len(nrow(ch)), function(i) {
     col <- ch$column[i]; role <- ch$role[i]
-    sc <- scaling[match(col, scaling$key), , drop = FALSE]
+    sc <- omiq_scaling_row(col, scaling)
     omiq_cof <- if (nrow(sc) && identical(sc$scaling_type, "Arcsinh") && is.finite(sc$cofactor)) sc$cofactor else NA_real_
     sug <- NA_real_; rule <- NA_character_; weaker <- FALSE
     if (role != "dna") {
@@ -299,7 +314,7 @@ omiq_back_transform <- function(df, channels, scaling) {
   chan <- channels$column[channels$role %in% c("h3", "phenotypic", "dna", "ph3")]
   missing <- character(0)
   for (col in chan) {
-    sc <- scaling[match(col, scaling$key), , drop = FALSE]
+    sc <- omiq_scaling_row(col, scaling)
     if (nrow(sc) && identical(sc$scaling_type, "Arcsinh") && is.finite(sc$cofactor) && sc$cofactor > 0) {
       df[[col]] <- sc$cofactor * sinh(df[[col]])
     } else missing <- c(missing, col)

@@ -1676,6 +1676,16 @@ Rejected alternative. Chunked / resumable upload: more moving parts than the mea
 Backing. Upload review 2026-12-01 (project doc audit-2026-12-01-upload-security). Timings on the droplet not yet measured.
 Verification. `test_security_upload.R` blocks 3 and 4; then time the Lower N export on the droplet before and after.
 
+## D1 / R41 — Scaling CSV lookup: primary-name fallback, and `in_scaling_csv` reports a real match
+Status: done (2026-12-01), pending test run
+
+What changes. `omiq_scaling_row()` replaces the two `scaling[match(col, scaling$key), ]` lookups: literal `Primary___Secondary` first, then the primary name when exactly one Scaling row has it; otherwise a zero-row frame.
+Benefit. On the dTAG export the DNA column is `FxCycleViolet-A___DNA` while the Scaling CSV says "DNA Content"; the literal match failed. R41: `match()` returning NA produced a one-row NA frame, so `in_scaling_csv` was TRUE for every channel and `channels_missing_from_scaling` was always empty.
+Cost. Channels that are absent from a Scaling CSV are now reported as absent; files that silently passed will show that list.
+Rejected alternative. Fuzzy matching on the secondary label: guesses.
+Backing. Audit 2026-11-18 (R41), upload review 2026-12-01.
+Verification. `test_security_upload.R` block 6; `test_omiq_import.R` unchanged expectations on the NPC fixture.
+
 ---
 
 ## Template for the next entry
