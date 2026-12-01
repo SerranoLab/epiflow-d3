@@ -1646,6 +1646,16 @@ Rejected alternative. A cron job on the host: outside the repo, and blind to whi
 Backing. Security review 2026-12-01.
 Verification. `test_security_upload.R` block 5 (`.drop_sessions` removes the directory).
 
+## S4 — API container runs as an unprivileged user; data.table added to the image
+Status: done (2026-12-01), pending image build
+
+What changes. `Dockerfile.api` (and its copy under `deploy/`) creates user `epiflow` (uid 10001), gives it `/app`, and switches to it before `CMD`. `data.table` joins the package list (U4).
+Benefit. A bug in file parsing no longer runs as root inside the container.
+Cost. The image must be rebuilt (`docker compose up -d --build`). Anything that later needs to write outside `/app`, `/tmp` or the user's home has to be granted explicitly.
+Rejected alternative. `user:` in docker-compose.yml only: the image would still default to root wherever else it is run.
+Backing. Security review 2026-12-01.
+Verification. On the droplet after the build: `docker compose exec api id -un` prints `epiflow`; `/api/health` answers.
+
 ---
 
 ## Template for the next entry

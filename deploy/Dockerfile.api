@@ -50,6 +50,7 @@ RUN install2.r --error --skipinstalled \
     igraph \
     leiden \
     viridisLite \
+    data.table \
     && rm -rf /tmp/downloaded_packages
 
 # Create app directory
@@ -58,8 +59,12 @@ WORKDIR /app
 # Copy R source files
 COPY api/R/ /app/R/
 
-# Create upload directory
-RUN mkdir -p /app/uploads && chmod 777 /app/uploads
+# Create upload directory and run as an unprivileged user (S4): the API
+# parses files from anyone on the internet and has no reason to be root.
+RUN useradd --system --create-home --uid 10001 epiflow \
+    && mkdir -p /app/uploads \
+    && chown -R epiflow:epiflow /app
+USER epiflow
 
 # Expose plumber port
 EXPOSE 8000
