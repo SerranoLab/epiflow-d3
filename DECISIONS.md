@@ -1656,6 +1656,16 @@ Rejected alternative. `user:` in docker-compose.yml only: the image would still 
 Backing. Security review 2026-12-01.
 Verification. On the droplet after the build: `docker compose exec api id -un` prints `epiflow`; `/api/health` answers.
 
+## S5 — nginx: security headers and per-client rate limits; health check no longer reports the R version
+Status: done (2026-12-01), pending `nginx -t` on the droplet
+
+What changes. `nginx.conf` sends HSTS (one year, this host only), `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and a referrer policy; limits each client address to 20 requests / s on `/api/` (burst 60) and 12 uploads / min (burst 6), answering 429 beyond that. `/api/health` drops `r_version`.
+Benefit. One client can no longer monopolise the single R process with requests or uploads; browsers refuse downgrade, MIME sniffing and framing.
+Cost. Users behind one shared address (a campus NAT) share the budget; the limits are set well above what the app itself sends. HSTS means the site must stay on HTTPS for a year, which it already is.
+Not done, on purpose. No login (a product decision: the tool is public for the paper). No Content-Security-Policy (the page has inline scripts and styles; needs its own pass). No subresource-integrity hashes on the cdnjs scripts (they have to be computed from the files; `openssl dgst -sha384 -binary d3.min.js | openssl base64 -A`).
+Backing. Security review 2026-12-01.
+Verification. `docker compose exec web nginx -t`; `curl -sI https://epiflow.serranolab.org | grep -i strict`.
+
 ---
 
 ## Template for the next entry

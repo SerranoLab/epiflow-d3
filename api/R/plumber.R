@@ -100,7 +100,6 @@ function() {
     status = "ok",
     version = EPIFLOW_VERSION,
     app = "EpiFlow D3.js API",
-    r_version = R.version.string,
     timestamp = Sys.time()
   )
 }
