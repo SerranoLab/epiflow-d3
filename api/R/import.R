@@ -49,8 +49,59 @@ omiq_role <- function(column, clean, is_numeric) {
   "phenotypic"
 }
 
+# U3: the browser gzips the export before sending it. A gzip file (magic bytes
+# 1f 8b) is decompressed to disk in 16 MB chunks, in place; any other file is
+# left alone. The decompressed size is bounded (EPIFLOW_MAX_IMPORT_MB, default
+# 1024) so a small crafted upload cannot fill the disk. Returns TRUE when the
+# file was decompressed.
+omiq_gunzip_in_place <- function(path) {
+  con <- file(path, "rb"); magic <- readBin(con, "raw", 2L); close(con)
+  if (length(magic) < 2L || !identical(magic, as.raw(c(0x1f, 0x8b)))) return(FALSE)
+  max_bytes <- suppressWarnings(as.numeric(Sys.getenv("EPIFLOW_MAX_IMPORT_MB", "1024"))) * 1024^2
+  if (!is.finite(max_bytes) || max_bytes <= 0) max_bytes <- Inf
+  tmp <- paste0(path, ".unz")
+  inp <- gzfile(path, "rb"); out <- file(tmp, "wb")
+  total <- 0; ok <- FALSE
+  on.exit({ try(close(inp), silent = TRUE); try(close(out), silent = TRUE); if (!ok) unlink(tmp) }, add = TRUE)
+  repeat {
+    chunk <- readBin(inp, "raw", 16L * 1024L^2)
+    if (!length(chunk)) break
+    total <- total + length(chunk)
+    if (total > max_bytes) stop(sprintf("the export is larger than %.0f MB once decompressed", max_bytes / 1024^2))
+    writeBin(chunk, out)
+  }
+  close(inp); close(out)
+  if (!file.rename(tmp, path)) { file.copy(tmp, path, overwrite = TRUE); unlink(tmp) }
+  ok <- TRUE
+  TRUE
+}
+
+# U4: the export is parsed once per upload. data.table::fread when the package
+# is installed (utils::read.csv otherwise, and as the fallback if fread fails);
+# for a file in the session temp directory the parsed frame is cached beside
+# it (<path>.parsed.rds, uncompressed) and every later step (inspect, each
+# cell-cycle preview, the run) reads the cache. Files elsewhere (fixtures in
+# the repo, tests) are never cached, so nothing is written next to them.
+.omiq_parse_export <- function(path) {
+  if (requireNamespace("data.table", quietly = TRUE)) {
+    df <- tryCatch(data.table::fread(path, check.names = FALSE, stringsAsFactors = FALSE, data.table = FALSE,
+                                     integer64 = "double", na.strings = "NA", showProgress = FALSE),
+                   error = function(e) NULL)
+    if (is.data.frame(df)) return(df)
+  }
+  utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE)
+}
 omiq_read_export <- function(path, nrows = -1) {
-  utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE, nrows = nrows)
+  if (nrows >= 0) return(utils::read.csv(path, check.names = FALSE, stringsAsFactors = FALSE, nrows = nrows))
+  in_tmp <- startsWith(normalizePath(path, mustWork = FALSE), normalizePath(tempdir(), mustWork = FALSE))
+  cache <- paste0(path, ".parsed.rds")
+  if (in_tmp && file.exists(cache) && isTRUE(file.mtime(cache) >= file.mtime(path))) {
+    df <- tryCatch(readRDS(cache), error = function(e) NULL)
+    if (is.data.frame(df)) return(df)
+  }
+  df <- .omiq_parse_export(path)
+  if (in_tmp) tryCatch(saveRDS(df, cache, compress = FALSE), error = function(e) NULL)
+  df
 }
 
 # One row per column of the export: column, primary, secondary, clean_name,
@@ -83,6 +134,21 @@ omiq_scaling <- function(path) {
   cof <- suppressWarnings(as.numeric(sc[["Cofactor"]]))
   data.frame(key = key, primary = prim, secondary = sec, scaling_type = as.character(sc[["Scaling Type"]]),
              cofactor = cof, stringsAsFactors = FALSE)
+}
+
+# The Scaling CSV row for one export column (D1 / R41): the literal
+# Primary___Secondary key first; when that fails, the primary name alone,
+# provided exactly one Scaling row carries it (OmiQ can show a different
+# secondary label in the two exports, e.g. "DNA" vs "DNA Content"). No match
+# returns a zero-row frame, so `nrow(sc) > 0` means what it says.
+omiq_scaling_row <- function(col, scaling) {
+  i <- match(col, scaling$key)
+  if (is.na(i)) {
+    prim <- strsplit(as.character(col), OMIQ_SEP, fixed = TRUE)[[1]][1]
+    j <- which(scaling$primary == prim)
+    if (length(j) == 1) i <- j
+  }
+  if (is.na(i)) scaling[0, , drop = FALSE] else scaling[i, , drop = FALSE]
 }
 
 # ---- density helpers (ported from the Shiny converter, with the debris guard) ----
@@ -211,7 +277,7 @@ omiq_cofactor_table <- function(df, channels, scaling, blank_file = NULL, file_c
   blank_rows <- if (!is.null(blank_file) && !is.null(file_col)) df[[file_col]] == blank_file else rep(FALSE, nrow(df))
   rows <- lapply(seq_len(nrow(ch)), function(i) {
     col <- ch$column[i]; role <- ch$role[i]
-    sc <- scaling[match(col, scaling$key), , drop = FALSE]
+    sc <- omiq_scaling_row(col, scaling)
     omiq_cof <- if (nrow(sc) && identical(sc$scaling_type, "Arcsinh") && is.finite(sc$cofactor)) sc$cofactor else NA_real_
     sug <- NA_real_; rule <- NA_character_; weaker <- FALSE
     if (role != "dna") {
@@ -248,7 +314,7 @@ omiq_back_transform <- function(df, channels, scaling) {
   chan <- channels$column[channels$role %in% c("h3", "phenotypic", "dna", "ph3")]
   missing <- character(0)
   for (col in chan) {
-    sc <- scaling[match(col, scaling$key), , drop = FALSE]
+    sc <- omiq_scaling_row(col, scaling)
     if (nrow(sc) && identical(sc$scaling_type, "Arcsinh") && is.finite(sc$cofactor) && sc$cofactor > 0) {
       df[[col]] <- sc$cofactor * sinh(df[[col]])
     } else missing <- c(missing, col)
@@ -490,7 +556,7 @@ omiq_run <- function(imp, params, progress = function(...) NULL) {
   dna_cof <- if (!is.na(dna_name)) (if (!is.null(params$dna_cofactor)) as.numeric(params$dna_cofactor) else chosen[[dna_name]]) else NA_real_
   if (!is.na(dna_name) && is.finite(dna_cof)) { chosen[[dna_name]] <- dna_cof; if (!is.null(params$dna_cofactor)) rules[[dna_name]] <- "manual" }
   dna_gating_cof <- if (!is.na(dna_name)) (if (!is.null(params$dna_gating_cofactor)) as.numeric(params$dna_gating_cofactor) else dna_cof) else NA_real_
-  unknown <- vapply(chosen, function(v) !is.finite(v), logical(1))
+  unknown <- vapply(chosen, function(v) !is.finite(v) || v <= 0, logical(1))   # U6: 0 is not a cofactor
   if (any(unknown) && prep$values_are_raw) stop("No cofactor for channel(s): ", paste(names(chosen)[unknown], collapse = ", "), " — set one in the cofactor panel.")
   # transform
   progress("transform", 35, "Applying asinh(x / cofactor) per channel")
@@ -574,7 +640,7 @@ omiq_cc_preview <- function(imp, params, n_points = 6000) {
   cof_default <- function(nm) { r <- Filter(function(x) identical(x$epiflow_name, nm), ins$cofactors); if (length(r)) r[[1]]$default_cofactor else NA_real_ }
   dna_cof <- as.numeric(params$dna_cofactor %||% params$cofactors[["FxCycle"]] %||% cof_default("FxCycle"))
   dna_gating_cof <- as.numeric(params$dna_gating_cofactor %||% dna_cof)
-  if (!is.finite(dna_gating_cof)) stop("No DNA cofactor: set the gating cofactor.")
+  if (!is.finite(dna_gating_cof) || dna_gating_cof <= 0) stop("No DNA cofactor: set a positive DNA cofactor (the DNA row of the cofactor table) or a DNA gating cofactor. A DNA channel that is linear in OmiQ has none in the Scaling CSV.")
   raw_dna <- df[[dna_col]]
   keep <- rep(TRUE, nrow(df))
   if (isTRUE(params$outliers)) {

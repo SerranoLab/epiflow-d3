@@ -68,11 +68,26 @@ const EpiFlowAPI = {
   },
 
   // F4: OmiQ import (multipart upload; JSON thereafter; download as a blob)
-  async importUpload(formData) {
-    const resp = await fetch(`${API_BASE}/api/import/upload`, { method: 'POST', body: formData });
-    const data = await resp.json().catch(() => ({ error: resp.statusText }));
-    if (!resp.ok || data.error) throw new Error(data.error || `Upload failed: ${resp.statusText}`);
-    return data;
+  // U3: XMLHttpRequest (fetch has no upload progress); onProgress(bytesSent, bytesTotal).
+  importUpload(formData, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${API_BASE}/api/import/upload`);
+      xhr.upload.onprogress = (e) => { if (onProgress && e.lengthComputable) onProgress(e.loaded, e.total); };
+      xhr.onload = () => {
+        let data;
+        try { data = JSON.parse(xhr.responseText); }
+        catch (_) {
+          data = { error: xhr.status === 413 ? 'The export is larger than the server accepts (200 MB after compression). Export fewer cells per file from OmiQ.'
+                        : xhr.status === 429 ? 'Too many uploads in a short time. Wait a minute and try again.'
+                        : (xhr.statusText || `HTTP ${xhr.status}`) };
+        }
+        if (xhr.status < 200 || xhr.status >= 300 || data.error) reject(new Error(data.error || `Upload failed: ${xhr.statusText}`));
+        else resolve(data);
+      };
+      xhr.onerror = () => reject(new Error('Upload failed: the connection was interrupted.'));
+      xhr.send(formData);
+    });
   },
   async importInspect(importId)       { return this._postNoSession(`/api/import/inspect/${importId}`, {}); },
   async importCcPreview(importId, b)  { return this._postNoSession(`/api/import/cc-preview/${importId}`, b || {}); },

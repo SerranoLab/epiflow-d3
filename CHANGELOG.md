@@ -3,6 +3,32 @@
 Earlier release notes: `CHANGELOG_v1.2.0.md`. Finding IDs (R1 …, L1 …) refer to
 the September 2026 publication audit; each has an entry in `DECISIONS.md`.
 
+## EpiFlow D3 v1.7.1 — 2026-12-01
+
+Security and upload pass (findings S1–S5, U1–U5, D1; `DECISIONS.md`). No
+statistic changes. Not yet run against R when committed: run
+`Rscript test_security_upload.R` and `Rscript test_omiq_import.R` before merging.
+
+### Security
+- **S1** Session ids come from the OS entropy pool. They were drawn with
+  `sample()` after fixed `set.seed()` calls: every demo call returned the same
+  id, and an upload above the ingest cap got a computable one.
+- **S2** The signature-consistency LMM is fit on fixed column names; marker and
+  column names from an uploaded file are no longer pasted into a formula.
+- **S3** Upload temp files are deleted; evicting an import deletes its directory.
+- **S4** The API container runs as user `epiflow`, not root.
+- **S5** nginx sends HSTS, nosniff, frame and referrer headers and rate-limits
+  each client (20 requests / s on the API, 12 uploads / min). `/api/health`
+  no longer reports the R version.
+
+### Import upload
+- **U1–U5** The export is gzipped in the browser (about 4x smaller) with a
+  progress readout, decompressed on the server with a size bound, parsed once
+  (`data.table::fread`, cached) instead of on every step, and the tab states
+  the 500,000-cell ingest cap with the per-file count that fits.
+- **D1 / R41** Scaling CSV rows are matched on the primary name when the
+  secondary label differs; `in_scaling_csv` now reports a real match.
+
 ## EpiFlow D3 v1.7.0 — 2026-10-02
 
 The Import tab (F4): EpiFlow builds its own `.rds` from an OmiQ export and

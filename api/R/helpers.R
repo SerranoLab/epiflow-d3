@@ -56,8 +56,22 @@ palette_options <- list(
 #' scheme, which was guessable (and session ids are effectively bearer tokens
 #' for the in-memory data store).
 generate_session_id <- function(prefix = "s_") {
-  paste0(prefix,
-         paste0(sample(c(letters, LETTERS, 0:9), 32, replace = TRUE), collapse = ""))
+  # S1: 16 bytes from the operating system's entropy pool, hex-encoded (32
+  # characters, 128 bits). Never R's own generator: the app calls set.seed()
+  # with fixed seeds (example data, ingest downsample, UMAP, clustering), so a
+  # sample()-based id is a fixed, computable string after any of those calls.
+  bytes <- raw(0)
+  con <- tryCatch(file("/dev/urandom", "rb"), error = function(e) NULL, warning = function(w) NULL)
+  if (!is.null(con)) {
+    bytes <- tryCatch(readBin(con, "raw", 16L), error = function(e) raw(0))
+    close(con)
+  }
+  if (length(bytes) != 16L) {
+    bytes <- if (requireNamespace("sodium", quietly = TRUE)) sodium::random(16L)
+             else if (requireNamespace("openssl", quietly = TRUE)) openssl::rand_bytes(16L)
+             else stop("No secure random source for session ids (/dev/urandom, sodium or openssl).")
+  }
+  paste0(prefix, paste(sprintf("%02x", as.integer(bytes)), collapse = ""))
 }
 
 #' Strip a session id down to lookup/filesystem-safe characters. Returns "" when

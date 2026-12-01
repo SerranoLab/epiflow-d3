@@ -234,9 +234,22 @@ const ImportPanel = (() => {
     message('');
     App.showLoading('Uploading the export…');
     try {
+      // U3: gzip the export in the browser (a CSV of numbers shrinks about 4x); the server decompresses it.
+      const mb = b => Math.max(1, Math.round(b / 1048576));
+      let rawSend = raw;
+      if (raw.size > 5 * 1048576 && typeof CompressionStream !== 'undefined' && !/\.gz$/i.test(raw.name)) {
+        App.showLoading(`Compressing the export (${mb(raw.size)} MB)…`);
+        try {
+          const gz = await new Response(raw.stream().pipeThrough(new CompressionStream('gzip'))).blob();
+          rawSend = new File([gz], raw.name + '.gz', { type: 'application/octet-stream' });
+        } catch (_) { rawSend = raw; }
+      }
       const fd = new FormData();
-      fd.append('raw', raw); if (scaling) fd.append('scaling', scaling); fd.append('sample_sheet', sheet); fd.append('declared_scale', declared);
-      const up = await EpiFlowAPI.importUpload(fd);
+      fd.append('raw', rawSend); if (scaling) fd.append('scaling', scaling); fd.append('sample_sheet', sheet); fd.append('declared_scale', declared);
+      App.showLoading(`Uploading the export (${mb(rawSend.size)} MB)…`);
+      const up = await EpiFlowAPI.importUpload(fd, (sent, total) => App.showLoading(sent < total
+        ? `Uploading the export… ${Math.round(100 * sent / total)} % of ${mb(total)} MB`
+        : 'Upload complete. The server is saving the file…'));
       state.importId = up.import_id;
       App.showLoading('Inspecting channels, files and the sample sheet…');
       const ins = await EpiFlowAPI.importInspect(state.importId);
@@ -244,7 +257,11 @@ const ImportPanel = (() => {
       renderPreview(ins); renderCofactors(ins); prepareCellCycle(ins); prepareRun(ins);
       ['imp-step-preview', 'imp-step-cof', 'imp-step-cc', 'imp-step-run'].forEach(id => show(id, true));
       setStep(1);
-      ensureArray(ins.warnings).forEach(w => message(w, 'warning'));
+      // U2: say before the run that the loader thins a file above the ingest cap.
+      const notes = ensureArray(ins.warnings).slice();
+      const cap = Number(ins.ingest_cap) || 0, nFiles = Math.max(1, ensureArray(ins.files).length);
+      if (cap > 0 && Number(ins.n_rows) > cap) notes.unshift(`This export has ${Number(ins.n_rows).toLocaleString()} cells; EpiFlow analyses at most ${cap.toLocaleString()} and keeps a random subset above that (seed 42, recorded in the file). To choose the cells yourself, export at most ${Math.floor(cap / nFiles).toLocaleString()} cells per file from OmiQ.`);
+      if (notes.length) message(notes.join(' · '), 'warning');
     } catch (err) { message(err.message); }
     finally { App.hideLoading(); }
   }
@@ -287,25 +304,36 @@ const ImportPanel = (() => {
     sel.addEventListener('change', renderGroups); renderGroups();
   }
 
+  function pos0(v) { return (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) || Number(v) <= 0) ? null : Number(v); }
+  // U6: the DNA cofactor the preview and the run would use: the gating box, else the DNA row's chosen value.
+  function dnaCofactorInUse() {
+    const g = dnaGatingCofactor(); if (g) return g;
+    const dna = state.inspect ? ensureArray(state.inspect.cofactors).find(r => r.role === 'dna') : null;
+    if (!dna) return null;
+    const inp = Array.from(document.querySelectorAll('#imp-cofactors tr')).find(tr => tr.dataset.ch === dna.epiflow_name);
+    return inp ? pos0(inp.querySelector('.imp-cof-input').value) : null;
+  }
   function renderCofactors(ins) {
     const rows = ensureArray(ins.cofactors);
     let html = `<p class="imp-note">Suggestion rule: ${esc(ins.suggestion_rule)}${ins.has_blank ? '' : ' — mark a blank file in the sample sheet for the blank-spread rule'}.</p>`;
     html += '<table class="stats-table imp-cof" style="font-size:11px;"><thead><tr><th>Channel</th><th>Role</th><th>OmiQ cofactor</th><th>Suggestion</th><th>Rule</th><th>Chosen</th></tr></thead><tbody>';
     rows.forEach(r => {
-      const sug = Number.isFinite(Number(r.suggested_cofactor)) ? Number(r.suggested_cofactor) : null;
-      const omiq = Number.isFinite(Number(r.omiq_cofactor)) ? Number(r.omiq_cofactor) : null;
-      const def = Number.isFinite(Number(r.default_cofactor)) ? Number(r.default_cofactor) : '';
+      // U6: the API sends a missing cofactor as null, and Number(null) is 0. A cofactor is a positive number or absent.
+      const pos = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) || Number(v) <= 0) ? null : Number(v);
+      const sug = pos(r.suggested_cofactor);
+      const omiq = pos(r.omiq_cofactor);
+      const def = pos(r.default_cofactor) ?? '';
       html += `<tr data-ch="${esc(r.epiflow_name)}"><td>${esc(r.channel)}${r.role === 'dna' ? ' <span class="imp-badge" style="background:#e0e7ff;color:#3730a3;">DNA (stored at this cofactor)</span>' : ''}</td><td>${esc(r.role)}</td>
-        <td>${omiq ?? '<span class="imp-flag-grey">not in Scaling CSV</span>'}</td>
+        <td>${omiq ?? (r.in_scaling_csv ? '<span class="imp-flag-grey">linear in OmiQ (no cofactor)</span>' : '<span class="imp-flag-grey">not in Scaling CSV</span>')}</td>
         <td>${sug !== null ? sug : (r.role === 'dna' ? '<span class="imp-flag-grey">—</span>' : '<span class="imp-flag-grey">none</span>')}${r.weaker ? ' <span class="imp-badge imp-flag-amber">weaker</span>' : ''}</td>
         <td>${esc(r.suggestion_rule || (r.role === 'dna' ? '' : '—'))}</td>
-        <td><input type="number" class="select-input imp-cof-input" value="${def}" step="any" data-omiq="${omiq ?? ''}" data-sug="${sug ?? ''}" data-rule="${esc(r.default_rule || 'manual')}"></td></tr>`;
+        <td><input type="number" class="select-input imp-cof-input" value="${def}" step="any" min="0" placeholder="${r.role === 'dna' && def === '' ? 'set one, e.g. 600' : ''}" data-omiq="${omiq ?? ''}" data-sug="${sug ?? ''}" data-rule="${esc(r.default_rule || 'manual')}"></td></tr>`;
     });
     html += '</tbody></table>';
     document.getElementById('imp-cofactors').innerHTML = html;
     document.querySelectorAll('#imp-cofactors .imp-cof-input').forEach(inp => inp.addEventListener('input', () => { inp.dataset.rule = 'manual'; }));
     const dna = rows.find(r => r.role === 'dna');
-    if (dna) document.getElementById('imp-dna-gating').placeholder = `= chosen (${dna.default_cofactor ?? '?'})`;
+    if (dna) document.getElementById('imp-dna-gating').placeholder = `= chosen (${pos0(dna.default_cofactor) ?? 'not set'})`;
   }
 
   function fillCofactors(which) {
@@ -364,14 +392,18 @@ const ImportPanel = (() => {
   function ccPreview(now = false) {
     if (!state.importId || !state.inspect || !ensureArray(state.inspect.channels).some(c => c.role === 'dna')) return;
     if (ccTimer) clearTimeout(ccTimer);
+    const ccNote = (text, colour) => { const el = document.getElementById('imp-cc-summary'); if (el) el.innerHTML = `<span class="imp-note"${colour ? ` style="color:${colour};"` : ''}>${esc(text)}</span>`; };
+    // U6: no positive DNA cofactor means no arcsinh scale to gate on. Say so here instead of waiting on a preview that cannot be computed.
+    if (!dnaCofactorInUse()) { ccNote('Set a DNA cofactor to see the cell-cycle preview: the DNA row of the cofactor table, or the DNA gating cofactor box below. This export has none because the DNA channel is linear in OmiQ.', '#b45309'); return; }
     ccTimer = setTimeout(async () => {
       if (ccBusy) { ccAgain = true; return; }
       ccBusy = true;
+      ccNote('computing the preview…');
       try {
         const prev = await EpiFlowAPI.importCcPreview(state.importId, runBody());
         state.ccPreview = prev;
         renderCcPreview(prev, 'imp');
-      } catch (err) { message(err.message); }
+      } catch (err) { ccNote('Preview failed: ' + err.message, '#b91c1c'); message(err.message); }
       finally { ccBusy = false; if (ccAgain) { ccAgain = false; ccPreview(); } }
     }, now ? 0 : 400);
   }

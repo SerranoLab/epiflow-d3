@@ -1616,6 +1616,96 @@ Three points to settle before building neighborhood differential abundance
    alignment on the marker matrix, checked against a marker known not to
    change, before Milo runs.
 
+## S1 — Session ids from the OS entropy pool, not R's seeded generator
+Status: done (2026-12-01), pending test run
+
+What changes. `generate_session_id()` reads 16 bytes from /dev/urandom (sodium or openssl as fallback) and hex-encodes them; the id keeps its length (prefix + 32).
+Benefit. Ids no longer depend on R's RNG state. Before, `/api/example` seeded 4242 / 7373 and then drew the id, so every demo call returned the same session id (all demo users shared one session) and any upload above the ingest cap was seeded 42 just before its id was drawn. The id is the only access control on a dataset.
+Cost. None for analyses: no statistical code draws from this function.
+Rejected alternative. Saving and restoring `.Random.seed` around `sample()`: still a Mersenne Twister seeded from time and pid.
+Backing. Security review 2026-12-01 (project doc audit-2026-12-01-upload-security).
+Verification. `test_security_upload.R` block 1 (ids differ after identical `set.seed`; two `/api/example` calls return different ids).
+
+## S2 — Signature-consistency LMM fit on fixed column names (no formula built from uploaded names)
+Status: done (2026-12-01), pending test run
+
+What changes. `compute_signatures_diagnostic()` step 5 copies the marker and the grouping column into `y_` / `grp_` and fits `y_ ~ grp_ + (1 | replicate)`; the fixed-effect row is selected by the `grp_` prefix. Same model, same first contrast reported.
+Benefit. Names from an uploaded file are never parsed as R code (a crafted H3PTM level or column name could run code in the API container). Marker names that are not syntactic R names ("Total H3", "H3K27me3-A") now fit instead of returning NULL silently.
+Cost. None.
+Rejected alternative. Backtick-quoting inside `as.formula(paste(...))`: a name containing a backtick still breaks out.
+Backing. Security review 2026-12-01. This was the only formula in `api/R` assembled from strings.
+Verification. `test_security_upload.R` block 2 (static: no `as.formula(paste(` left in `api/R`).
+
+## S3 — Uploaded files and import directories are deleted when no longer needed
+Status: done (2026-12-01), pending test run
+
+What changes. `/api/upload` and `/api/example` delete their temp `.rds` on exit (the session is held in memory). Evicting a session (idle TTL or the 100-session bound) goes through `.drop_sessions()`, which also deletes an import's temp directory. A rejected import upload removes its directory.
+Benefit. Disk use on the droplet no longer grows with every upload until the next container rebuild (one import of a 700k-cell export left roughly 250 MB behind).
+Cost. An import idle for longer than `EPIFLOW_SESSION_TTL_MIN` (45 min) loses its files as well as its session; before, only the session was lost, so nothing usable is given up.
+Rejected alternative. A cron job on the host: outside the repo, and blind to which imports are live.
+Backing. Security review 2026-12-01.
+Verification. `test_security_upload.R` block 5 (`.drop_sessions` removes the directory).
+
+## S4 — API container runs as an unprivileged user; data.table added to the image
+Status: done (2026-12-01), pending image build
+
+What changes. `Dockerfile.api` (and its copy under `deploy/`) creates user `epiflow` (uid 10001), gives it `/app`, and switches to it before `CMD`. `data.table` joins the package list (U4).
+Benefit. A bug in file parsing no longer runs as root inside the container.
+Cost. The image must be rebuilt (`docker compose up -d --build`). Anything that later needs to write outside `/app`, `/tmp` or the user's home has to be granted explicitly.
+Rejected alternative. `user:` in docker-compose.yml only: the image would still default to root wherever else it is run.
+Backing. Security review 2026-12-01.
+Verification. On the droplet after the build: `docker compose exec api id -un` prints `epiflow`; `/api/health` answers.
+
+## S5 — nginx: security headers and per-client rate limits; health check no longer reports the R version
+Status: done (2026-12-01), pending `nginx -t` on the droplet
+
+What changes. `nginx.conf` sends HSTS (one year, this host only), `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` and a referrer policy; limits each client address to 20 requests / s on `/api/` (burst 60) and 12 uploads / min (burst 6), answering 429 beyond that. `/api/health` drops `r_version`.
+Benefit. One client can no longer monopolise the single R process with requests or uploads; browsers refuse downgrade, MIME sniffing and framing.
+Cost. Users behind one shared address (a campus NAT) share the budget; the limits are set well above what the app itself sends. HSTS means the site must stay on HTTPS for a year, which it already is.
+Not done, on purpose. No login (a product decision: the tool is public for the paper). No Content-Security-Policy (the page has inline scripts and styles; needs its own pass). No subresource-integrity hashes on the cdnjs scripts (they have to be computed from the files; `openssl dgst -sha384 -binary d3.min.js | openssl base64 -A`).
+Backing. Security review 2026-12-01.
+Verification. `docker compose exec web nginx -t`; `curl -sI https://epiflow.serranolab.org | grep -i strict`.
+
+## U1–U5 — Import upload: gzip in the browser, one parse per upload, the ingest cap stated up front
+Status: done (2026-12-01), pending test run
+
+What changes. The Import tab gzips the export in the browser (`CompressionStream`; skipped below 5 MB, for a `.gz` file, or in a browser without it) and shows upload progress. The server decompresses to disk in chunks with a size bound (`EPIFLOW_MAX_IMPORT_MB`, default 1024). `omiq_read_export()` uses `data.table::fread` when installed and caches the parsed frame beside an uploaded file, so inspect, every cell-cycle preview and the run read the cache instead of re-parsing the CSV (R45's double read goes away with it). Inspect returns `ingest_cap`, and the tab warns when the export exceeds it, with the per-file count that fits.
+Benefit. Measured on the dTAG titration export (12 files): 122.9 MB CSV is 31 MB gzipped; the 205.7 MB full export (above nginx's 200 MB limit, so it could not upload at all) is 51 MB. Parsing drops from four or more `read.csv` passes per import to one `fread`.
+Cost. `fread` and `read.csv` can type a column differently in edge cases; `test_security_upload.R` block 4 compares the two on the NPC fixture, and `read.csv` remains the fallback. The cache roughly doubles an import's temp disk use until the session is evicted (S3 now deletes it). Compression takes a few seconds of browser CPU.
+Rejected alternative. Chunked / resumable upload: more moving parts than the measured problem needs once the file is 4x smaller.
+Backing. Upload review 2026-12-01 (project doc audit-2026-12-01-upload-security). Timings on the droplet not yet measured.
+Verification. `test_security_upload.R` blocks 3 and 4; then time the Lower N export on the droplet before and after.
+
+## D1 / R41 — Scaling CSV lookup: primary-name fallback, and `in_scaling_csv` reports a real match
+Status: done (2026-12-01), pending test run
+
+What changes. `omiq_scaling_row()` replaces the two `scaling[match(col, scaling$key), ]` lookups: literal `Primary___Secondary` first, then the primary name when exactly one Scaling row has it; otherwise a zero-row frame.
+Benefit. On the dTAG export the DNA column is `FxCycleViolet-A___DNA` while the Scaling CSV says "DNA Content"; the literal match failed. R41: `match()` returning NA produced a one-row NA frame, so `in_scaling_csv` was TRUE for every channel and `channels_missing_from_scaling` was always empty.
+Cost. Channels that are absent from a Scaling CSV are now reported as absent; files that silently passed will show that list.
+Rejected alternative. Fuzzy matching on the secondary label: guesses.
+Backing. Audit 2026-11-18 (R41), upload review 2026-12-01.
+Verification. `test_security_upload.R` block 6; `test_omiq_import.R` unchanged expectations on the NPC fixture.
+
+## S6 — Content-Security-Policy in report-only mode; script for subresource-integrity hashes
+Status: done (2026-12-01), report-only; enforcement and the hashes are pending
+
+What changes. `nginx.conf` sends `Content-Security-Policy-Report-Only`: scripts from this site, cdnjs and GoatCounter only; styles from this site, cdnjs and inline (the page and D3 set inline styles); images from this site, `data:` / `blob:` (exports) and GoatCounter; API calls to this site and GoatCounter; no plugins, no framing by other sites. `tools/sri_hashes.sh` computes SHA-384 hashes for d3, three.js and Font Awesome and writes `integrity` / `crossorigin` into `index.html`.
+Benefit. Once enforced, an injected script or a tampered CDN file does not run. The page has no inline `<script>` and no inline event handlers, so no `unsafe-inline` is needed for scripts.
+Cost. Report-only protects nothing; it exists because the policy could not be tried in a browser when it was written. A wrong enforced policy breaks the page, so enforcement waits for one clean pass over every tab (exports included) with DevTools open. The hashes were not computed here (no network): run the script once.
+Rejected alternative. Enforcing immediately; vendoring the libraries into the repo (also sound, removes the CDN dependency, costs about 1 MB in git; revisit for the citable build).
+Backing. Security review 2026-12-01.
+Verification. After deploy: `curl -sI https://epiflow.serranolab.org | grep -i content-security`; browse every tab, console shows no "[Report Only]" lines; then rename the header in both places.
+
+## U6 — A missing cofactor is shown as missing, and the cell-cycle preview says when it cannot run
+Status: done (2026-12-01), pending browser check
+
+What changes. The cofactor table treats null / 0 / negative as "no cofactor" (JavaScript's `Number(null)` is 0, so a DNA channel that is linear in OmiQ showed OmiQ cofactor 0, suggestion 0 and a chosen value of 0). The DNA row then shows "linear in OmiQ (no cofactor)" with an empty box and a placeholder. The preview does not call the server without a positive DNA cofactor and says what to set; a failed preview writes its error where the preview would be instead of leaving "computing the preview…". The server refuses a DNA gating cofactor that is not positive (`asinh(x / 0)` is infinite for every cell).
+Benefit. Found on the dTAG titration export (FxCycle Violet linear in OmiQ): the preview appeared to run forever.
+Cost. None. Which cofactor to use for a linear DNA channel is still the user's choice; 600 is what the NPC PAX6 panel used and is offered only as a placeholder.
+Rejected alternative. Defaulting the DNA cofactor silently.
+Backing. User report, 1 Dec 2026.
+Verification. Browser: upload the dTAG export; the DNA row is empty with the note; the preview asks for a cofactor; entering 600 draws it. `test_import_headless.R` unchanged.
+
 ---
 
 ## Template for the next entry
