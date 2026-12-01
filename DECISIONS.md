@@ -1626,6 +1626,16 @@ Rejected alternative. Saving and restoring `.Random.seed` around `sample()`: sti
 Backing. Security review 2026-12-01 (project doc audit-2026-12-01-upload-security).
 Verification. `test_security_upload.R` block 1 (ids differ after identical `set.seed`; two `/api/example` calls return different ids).
 
+## S2 — Signature-consistency LMM fit on fixed column names (no formula built from uploaded names)
+Status: done (2026-12-01), pending test run
+
+What changes. `compute_signatures_diagnostic()` step 5 copies the marker and the grouping column into `y_` / `grp_` and fits `y_ ~ grp_ + (1 | replicate)`; the fixed-effect row is selected by the `grp_` prefix. Same model, same first contrast reported.
+Benefit. Names from an uploaded file are never parsed as R code (a crafted H3PTM level or column name could run code in the API container). Marker names that are not syntactic R names ("Total H3", "H3K27me3-A") now fit instead of returning NULL silently.
+Cost. None.
+Rejected alternative. Backtick-quoting inside `as.formula(paste(...))`: a name containing a backtick still breaks out.
+Backing. Security review 2026-12-01. This was the only formula in `api/R` assembled from strings.
+Verification. `test_security_upload.R` block 2 (static: no `as.formula(paste(` left in `api/R`).
+
 ---
 
 ## Template for the next entry

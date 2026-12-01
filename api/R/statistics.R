@@ -1195,14 +1195,18 @@ compute_signatures_diagnostic <- function(data, target_var = "genotype",
         sub <- wide_df %>% dplyr::filter(identity == id)
         if (nrow(sub) < 10 || dplyr::n_distinct(sub[[target_var]]) < 2) return(NULL)
         tryCatch({
+          # S2: the model is fit on fixed column names. Marker and grouping
+          # names come from the uploaded file; pasted into a formula they are
+          # parsed as R code (and names with spaces or dashes fail).
+          fit_df <- data.frame(y_ = sub[[mk]], grp_ = sub[[target_var]],
+                               replicate = sub$replicate, stringsAsFactors = FALSE)
           m <- suppressWarnings(try(
-            lmerTest::lmer(as.formula(paste(mk, "~", target_var, "+ (1|replicate)")),
-                          data = sub, REML = TRUE),
+            lmerTest::lmer(y_ ~ grp_ + (1 | replicate), data = fit_df, REML = TRUE),
             silent = TRUE
           ))
           if (inherits(m, "try-error")) return(NULL)
           td <- broom.mixed::tidy(m, effects = "fixed")
-          sig_row <- td %>% dplyr::filter(grepl(target_var, term))
+          sig_row <- td %>% dplyr::filter(startsWith(term, "grp_"))
           if (nrow(sig_row) == 0) return(NULL)
           list(
             marker = mk, identity = id,
