@@ -67,7 +67,7 @@ check(omiq_scaling_row("PE-A___Pax6", sc)$cofactor == 1000, "literal Primary___S
 r <- omiq_scaling_row("FxCycleViolet-A___DNA", sc); check(nrow(r) == 1 && r$secondary == "DNA Content", "secondary label differs: matched on the primary name")
 check(nrow(omiq_scaling_row("X-A___c", sc)) == 0, "ambiguous primary (two rows) is not matched")
 check(nrow(omiq_scaling_row("Nope-A___Z", sc)) == 0, "absent channel returns zero rows (in_scaling_csv FALSE)")
-real <- omiq_scaling(file.path(FIX, list.files(FIX, pattern = "caling.*\\.csv$")[1]))
+real <- omiq_scaling(file.path(FIX, "npc_scaling.csv"))   # named: the folder can also hold the git-ignored dTAG fixture
 ch <- omiq_channels(ref); ch <- ch[ch$role %in% c("h3", "phenotypic", "dna", "ph3"), ]
 check(all(vapply(ch$column, function(co) nrow(omiq_scaling_row(co, real)) == 1, logical(1))), "every NPC fixture channel still finds its Scaling row")
 

@@ -8,7 +8,7 @@
 // ============================================================================
 
 const ImportPanel = (() => {
-  const state = { importId: null, inspect: null, summary: null, ccPreview: null, pollTimer: null };
+  const state = { importId: null, inspect: null, summary: null, ccPreview: null, pollTimer: null, channelsOpen: false };
 
   const css = `
     #panel-import .imp-steps { display:flex; gap:6px; flex-wrap:wrap; margin:8px 0 14px; }
@@ -60,6 +60,10 @@ const ImportPanel = (() => {
     unmixing, then set the cofactor. The chosen value and rule are stamped in the file.`;
 
   const STEPS = ['Files', 'Preview', 'Cofactors', 'Cell cycle', 'Run', 'Result'];
+  // N1: roles of a measured channel. The normalizer (total H3 / H4) is stored as a per-cell column and kept out of the marker lists.
+  const MEASURED_ROLES = ['h3', 'phenotypic', 'normalizer', 'dna', 'ph3'];
+  const ROLE_LABELS = { h3: 'H3 mark', phenotypic: 'phenotypic marker', normalizer: 'normalizer (total H3 / H4)', dna: 'DNA', ph3: 'phH3' };
+  const ROLE_HELP = 'Roles are proposed from the channel names; change any of them here. H3 marks go to the long format and the tests; phenotypic markers are per-cell columns; the normalizer (total H3 / H4) is a per-cell column shown in Staining QC and kept out of every marker list; DNA and phH3 gate the cell cycle.';
 
   function esc(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function fmt(v, d = 3) { const n = Number(v); return Number.isFinite(n) ? n.toFixed(d) : '—'; }
@@ -211,7 +215,7 @@ const ImportPanel = (() => {
 
   function reset() {
     if (state.pollTimer) clearInterval(state.pollTimer);
-    Object.assign(state, { importId: null, inspect: null, summary: null, ccPreview: null, pollTimer: null });
+    Object.assign(state, { importId: null, inspect: null, summary: null, ccPreview: null, pollTimer: null, channelsOpen: false });
     ['imp-step-preview', 'imp-step-cof', 'imp-step-cc', 'imp-step-run', 'imp-step-result'].forEach(id => show(id, false));
     document.getElementById('imp-preview').innerHTML = ''; document.getElementById('imp-result').innerHTML = '';
     message(''); setStep(0);
@@ -271,11 +275,21 @@ const ImportPanel = (() => {
     const byFile = Object.fromEntries(sheet.map(r => [String(r.file), r]));
     const extras = ensureArray(ins.sheet_extras);
     let html = `<p class="imp-note">${Number(ins.n_rows).toLocaleString()} cells · ${files.length} files · ${ensureArray(ins.channels).filter(c => c.role === 'h3').length} H3 marks ·
-      ${ensureArray(ins.channels).filter(c => c.role === 'phenotypic').length} phenotypic · ${ensureArray(ins.channels).some(c => c.role === 'dna') ? 'DNA channel' : 'no DNA channel'} ·
+      ${ensureArray(ins.channels).filter(c => c.role === 'phenotypic').length} phenotypic · normalizer: <strong>${esc(ensureArray(ins.normalizer_channel).join(', ') || 'none')}</strong> · ${ensureArray(ins.channels).some(c => c.role === 'dna') ? 'DNA channel' : 'no DNA channel'} ·
       ${ensureArray(ins.channels).some(c => c.role === 'ph3') ? 'phH3' : 'no phH3'} · identity from <strong>${esc(ins.identity_source)}</strong>${ins.source_scale === 'scaled' ? ' · scaled export ' + (ins.back_transformed ? 'back-transformed with the Scaling CSV' : 'kept as exported (cofactor unknown)') : ''}</p>`;
     // channels
-    html += '<details style="margin:6px 0;"><summary style="font-size:12px;cursor:pointer;">Channels (' + ensureArray(ins.channels).length + ' columns)</summary><table class="stats-table" style="font-size:11px;"><thead><tr><th>Export column</th><th>EpiFlow name</th><th>Role</th></tr></thead><tbody>';
-    ensureArray(ins.channels).forEach(c => { html += `<tr><td>${esc(c.column)}</td><td>${esc(c.epiflow_name)}</td><td>${esc(c.role)}</td></tr>`; });
+    // N1: the role of every measured channel can be changed here; a change re-inspects with the new roles.
+    const changed = ensureArray(ins.channels).filter(c => c.role !== c.role_auto).length;
+    html += `<details style="margin:6px 0;"${state.channelsOpen || changed ? ' open' : ''} id="imp-channels"><summary style="font-size:12px;cursor:pointer;">Channels and roles (${ensureArray(ins.channels).length} columns${changed ? `, ${changed} role${changed > 1 ? 's' : ''} changed` : ''})</summary>
+      <p class="imp-note">${ROLE_HELP}</p>
+      <table class="stats-table" style="font-size:11px;"><thead><tr><th>Export column</th><th>EpiFlow name</th><th>Role</th></tr></thead><tbody>`;
+    ensureArray(ins.channels).forEach((c, i) => {
+      const measured = MEASURED_ROLES.includes(c.role);
+      const roleCell = measured
+        ? `<select class="select-input imp-role" id="imp-role-${i}" data-column="${esc(c.column)}" data-auto="${esc(c.role_auto)}" aria-label="Role of ${esc(c.column)}" style="width:auto;font-size:11px;">${MEASURED_ROLES.map(r => `<option value="${r}"${r === c.role ? ' selected' : ''}>${ROLE_LABELS[r]}</option>`).join('')}</select>${c.role !== c.role_auto ? ` <span class="imp-badge warn">changed (automatic: ${esc(ROLE_LABELS[c.role_auto] || c.role_auto)})</span>` : ''}`
+        : esc(c.role);
+      html += `<tr><td>${esc(c.column)}</td><td>${esc(c.epiflow_name)}</td><td>${roleCell}</td></tr>`;
+    });
     html += '</tbody></table></details>';
     // files × sheet
     html += '<table class="stats-table" style="font-size:11px;"><thead><tr><th>File (OmiqFileIndex)</th><th>n cells</th><th>condition</th><th>genotype</th><th>replicate</th><th>identity</th>' +
@@ -292,6 +306,8 @@ const ImportPanel = (() => {
       <span class="imp-note">(condition × genotype is what the groups preview below uses; a group with one replicate is flagged)</span></div>`;
     html += '<div id="imp-groups"></div>';
     document.getElementById('imp-preview').innerHTML = html;
+    document.getElementById('imp-channels').addEventListener('toggle', (e) => { state.channelsOpen = e.target.open; });
+    document.querySelectorAll('#imp-preview .imp-role').forEach(s => s.addEventListener('change', () => reinspect()));
     const sel = document.getElementById('imp-group-by');
     const renderGroups = () => {
       const by = sel.value; const stained = sheet.filter(r => String(r.role || '').toLowerCase() !== 'blank');
@@ -302,6 +318,32 @@ const ImportPanel = (() => {
       document.getElementById('imp-groups').innerHTML = g + '</tbody></table>';
     };
     sel.addEventListener('change', renderGroups); renderGroups();
+  }
+
+  // N1: the roles the user changed in the channel table (export column -> role); automatic roles are not sent.
+  function chosenRoles() {
+    const roles = {};
+    document.querySelectorAll('#imp-preview .imp-role').forEach(s => { if (s.value !== s.dataset.auto) roles[s.dataset.column] = s.value; });
+    return roles;
+  }
+  // Re-inspect with the current roles (the export is already parsed on the server) and redraw the steps that depend on them.
+  async function reinspect() {
+    if (!state.importId) return;
+    message(''); App.showLoading('Applying the channel roles…');
+    try {
+      const typed = chosenCofactors();   // cofactors the user typed survive the redraw
+      const ins = await EpiFlowAPI.importInspect(state.importId, { roles: chosenRoles() });
+      state.inspect = ins; state.channelsOpen = true;
+      renderPreview(ins); renderCofactors(ins);
+      document.querySelectorAll('#imp-cofactors tr[data-ch]').forEach(tr => {
+        if (typed.rule[tr.dataset.ch] === 'manual') { const inp = tr.querySelector('.imp-cof-input'); inp.value = typed.cof[tr.dataset.ch]; inp.dataset.rule = 'manual'; }
+      });
+      prepareCellCycle(ins); prepareRun(ins);
+      if (ensureArray(ins.warnings).length) message(ensureArray(ins.warnings).join(' · '), 'warning');
+    } catch (err) {
+      message(err.message);
+      if (state.inspect) renderPreview(state.inspect);   // put the selects back to the roles the server holds
+    } finally { App.hideLoading(); }
   }
 
   function pos0(v) { return (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) || Number(v) <= 0) ? null : Number(v); }
@@ -382,7 +424,8 @@ const ImportPanel = (() => {
     const { cof, rule } = chosenCofactors();
     const body = { cofactors: cof, cofactor_rule: rule, cell_cycle: cellCycleOpts(),
                    outliers: document.getElementById('imp-cc-outliers').checked, outlier_low_pct: 1, outlier_high_pct: 99,
-                   identity_source: state.inspect ? state.inspect.identity_source : undefined };
+                   identity_source: state.inspect ? state.inspect.identity_source : undefined,
+                   roles: chosenRoles() };   // N1
     const dg = dnaGatingCofactor(); if (dg) body.dna_gating_cofactor = dg;
     return body;
   }
@@ -558,7 +601,7 @@ const ImportPanel = (() => {
     const g = res.gating || {};
     const qc = ensureArray(g.qc);
     let html = `<p class="imp-note"><strong>${Number(res.n_cells).toLocaleString()} cells</strong> · ${Number(res.n_rows).toLocaleString()} rows · ${Number(res.n_h3)} H3 marks (${ensureArray(res.h3_markers).join(', ')}) ·
-      phenotypic: ${ensureArray(res.phenotypic_markers).join(', ') || 'none'}${res.blank_excluded ? ` · blank excluded: ${esc(res.blank_excluded)}` : ''} · identity from ${esc(res.identity_source)} (${ensureArray(res.identity_levels).join(', ')})</p>`;
+      phenotypic: ${ensureArray(res.phenotypic_markers).join(', ') || 'none'} · normalizer: ${esc(ensureArray(res.normalizer_channel).join(', ') || 'none')}${ensureArray(res.roles_changed).length ? ` (roles changed: ${esc(ensureArray(res.roles_changed).join('; '))})` : ''}${typeof res.blank_excluded === 'string' && res.blank_excluded ? ` · blank excluded: ${esc(res.blank_excluded)}` : ''} · identity from ${esc(res.identity_source)} (${ensureArray(res.identity_levels).join(', ')})</p>`;
     html += '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;"><button class="btn btn-primary btn-sm" id="imp-load-btn"><i class="fas fa-play"></i> Load into EpiFlow</button><button class="btn btn-sm" id="imp-download-btn"><i class="fas fa-download"></i> Download .rds</button><button class="btn btn-sm" id="imp-log-btn"><i class="fas fa-file-alt"></i> Download import log (.md)</button></div><p class="imp-note">The log (<code>&lt;name&gt;_import_log.md</code>: sample sheet, cofactors and rules, gating thresholds and rules, QC table, importer version, date, OmiQ workflow id) is the file\'s provenance; the same facts are stamped on the .rds and appear in the HTML report as "Import provenance".</p>';
     // cells per sample
     html += '<table class="stats-table" style="font-size:11px;"><thead><tr><th>condition</th><th>genotype</th><th>replicate</th><th>file</th><th>n cells</th></tr></thead><tbody>';

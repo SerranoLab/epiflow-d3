@@ -114,7 +114,8 @@ EPIFLOW_CONTRACT_ATTRS <- c(
   "epiflow_schema_version", "value_scale", "cofactors", "cofactor_rule",
   "dna_cofactor", "dna_gating_cofactor", "source", "omiq_workflow_id",
   "importer_version", "import_date", "instrument", "panel", "sample_sheet",
-  "cell_cycle_gating", "n_cells_source", "n_cells_kept", "ingest_seed", "epiflow_mode")
+  "cell_cycle_gating", "n_cells_source", "n_cells_kept", "ingest_seed", "epiflow_mode",
+  "normalizer_channel")   # N1: total H3 / H4 column(s); absent or empty = none
 EPIFLOW_LEGACY_WARNING <- paste(
   "No data-contract attributes: this file predates the Import tab (converter v5.1 or earlier),",
   "so its arcsinh cofactor is unknown. Cofactor-dependent features (back-transform to instrument",
@@ -271,7 +272,13 @@ load_epiflow_data <- function(path) {
                  "orig_row_number", "omiq_file",   # F4 importer provenance columns
                  "original_genotype", "timepoint", "cell_type", "condition", "treatment")
   numeric_cols <- names(data)[sapply(data, is.numeric)]
-  phenotypic_markers <- setdiff(numeric_cols, c(meta_cols, "value"))
+  # N1: the normalizer (total H3 / H4) is named by the stamped attribute. It
+  # stays a column of the data (the Staining QC view reads it) and is kept out
+  # of every marker list, so no test, plot, PCA or classifier takes it as a
+  # marker. A file without the attribute (legacy, demo) has no normalizer.
+  normalizer_channel <- intersect(as.character(unlist(data_contract$normalizer_channel)), numeric_cols)
+  data_contract$normalizer_channel <- safe_I(normalizer_channel)
+  phenotypic_markers <- setdiff(numeric_cols, c(meta_cols, "value", normalizer_channel))
 
   # Detect optional metadata columns — auto-detect ALL categorical columns
   known_meta <- c("genotype", "replicate", "identity", "cell_cycle")
@@ -284,7 +291,7 @@ load_epiflow_data <- function(path) {
   low_card_numeric <- names(data)[sapply(data, function(x) {
     is.numeric(x) && dplyr::n_distinct(x) <= 20 && dplyr::n_distinct(x) >= 2
   })]
-  low_card_numeric <- setdiff(low_card_numeric, c(meta_cols, "value", phenotypic_markers))
+  low_card_numeric <- setdiff(low_card_numeric, c(meta_cols, "value", phenotypic_markers, normalizer_channel))
   available_meta <- setdiff(c(all_cat_cols, low_card_numeric), c(known_meta, skip_cols))
 
   # Build levels for each available_meta column
@@ -311,6 +318,7 @@ load_epiflow_data <- function(path) {
     h3_markers = safe_I(h3_markers),
     phenotype_only = phenotype_only,
     phenotypic_markers = safe_I(phenotypic_markers),
+    normalizer_channel = safe_I(normalizer_channel),   # N1 (empty = none)
     available_meta = safe_I(available_meta),
     genotype_levels = safe_I(geno_levels),
     palette = list(
@@ -329,6 +337,102 @@ load_epiflow_data <- function(path) {
   # Append meta_levels for each available_meta column
   result <- c(result, meta_levels)
   result
+}
+
+# ---- N1: Staining QC (the normalizer channel, per sample) --------------------
+# Order for the levels of a grouping variable: numeric when every label is a
+# number followed by the same unit ("0nM", "0.01nM", "100nM"), alphabetical
+# otherwise (labels with different units are not compared as numbers).
+.natural_order <- function(x) {
+  x <- unique(as.character(x))
+  re <- "^\\s*([-+]?[0-9]*\\.?[0-9]+(?:[eE][-+]?[0-9]+)?)(.*)$"
+  if (length(x) && all(grepl(re, x, perl = TRUE)) && length(unique(trimws(sub(re, "\\2", x, perl = TRUE)))) == 1)
+    return(x[order(as.numeric(sub(re, "\\1", x, perl = TRUE)), x)])
+  sort(x)
+}
+
+# House rules for the Staining QC flags (not statistical tests): a sample is
+# flagged when it differs from the OTHER SAMPLES OF ITS OWN GROUP — its MAD is
+# more than STAINING_QC_MAD_RATIO times the median MAD of its group, or its
+# median is more than STAINING_QC_MEDIAN_DIFF arcsinh units from its group's
+# median. A difference BETWEEN groups is reported (difference from the
+# reference-group median) and never flagged: it can be biology.
+STAINING_QC_MAD_RATIO <- 1.3
+STAINING_QC_MEDIAN_DIFF <- 0.2
+
+# The distribution of the normalizer (total H3 / H4, arcsinh scale) in every
+# sample, split by the comparison variable. A sample is the source file
+# (`omiq_file`) when the importer recorded it, else the replicate. One row per
+# sample x level of `group_col`: n cells, median, MAD (stats::mad = 1.4826 x
+# the median absolute deviation) and a density curve. n, median and MAD are
+# computed on ALL cells of the row (one value per cell; the long format repeats
+# a cell once per mark, so cells are de-duplicated first). Nothing is
+# subsampled and nothing is tested: the view is descriptive. No mark is
+# normalized here.
+# Groups: the reference group first (`ref_level` from the sidebar; when it is
+# empty or not in the selection, the first level alphabetically, which is what
+# "Auto" means for the LMM too, and `reference_source` says "auto"), then
+# .natural_order() for the rest. A group's median is the median of its
+# samples' medians (the sample is the unit, not the cell).
+# The x range of the curves is the 0.5th-99.5th percentile of all cells; the
+# statistics are not trimmed.
+compute_staining_qc <- function(data, normalizer, group_col = "genotype", ref_level = NULL, n_grid = 128) {
+  if (!normalizer %in% names(data)) return(list(error = paste0("Normalizer column not found: ", normalizer)))
+  if (!group_col %in% names(data)) return(list(error = paste0("Grouping column not found: ", group_col)))
+  cells <- data[!duplicated(data$cell_id), , drop = FALSE]
+  sample_col <- if ("omiq_file" %in% names(cells)) "omiq_file" else "replicate"
+  d <- data.frame(sample = as.character(cells[[sample_col]]), group = as.character(cells[[group_col]]),
+                  replicate = as.character(cells$replicate), value = as.numeric(cells[[normalizer]]), stringsAsFactors = FALSE)
+  d <- d[is.finite(d$value), , drop = FALSE]
+  if (!nrow(d)) return(list(error = "No finite normalizer values in the current selection."))
+  # reference group and group order
+  levs <- sort(unique(d$group))
+  requested <- if (is.null(ref_level) || !length(ref_level) || is.na(ref_level[1]) || !nzchar(as.character(ref_level[1]))) NULL else as.character(ref_level[1])
+  from_sidebar <- !is.null(requested) && requested %in% levs
+  ref <- if (from_sidebar) requested else levs[1]
+  group_order <- c(ref, .natural_order(setdiff(levs, ref)))
+  rng <- unname(stats::quantile(d$value, c(0.005, 0.995)))
+  keys <- unique(d[, c("group", "sample")])
+  keys <- keys[order(match(keys$group, group_order), match(keys$sample, .natural_order(keys$sample))), , drop = FALSE]
+  n_row <- nrow(keys)
+  sel_of <- function(i) d$sample == keys$sample[i] & d$group == keys$group[i]
+  med <- vapply(seq_len(n_row), function(i) stats::median(d$value[sel_of(i)]), numeric(1))
+  madv <- vapply(seq_len(n_row), function(i) stats::mad(d$value[sel_of(i)]), numeric(1))
+  # per group: number of samples, median of the sample medians, median of the sample MADs
+  groups <- lapply(group_order, function(g) { k <- keys$group == g
+    list(group = g, is_reference = identical(g, ref), n_samples = sum(k), median = stats::median(med[k]), median_mad = stats::median(madv[k])) })
+  g_n <- vapply(groups, `[[`, numeric(1), "n_samples"); g_med <- vapply(groups, `[[`, numeric(1), "median"); g_mad <- vapply(groups, `[[`, numeric(1), "median_mad")
+  names(g_n) <- names(g_med) <- names(g_mad) <- group_order
+  ref_median <- unname(g_med[ref])
+  flag <- function(alone, bad) if (alone) "n/a" else if (isTRUE(bad)) "flag" else "ok"
+  rows <- lapply(seq_len(n_row), function(i) {
+    sel <- sel_of(i); v <- d$value[sel]; g <- keys$group[i]; alone <- g_n[[g]] < 2
+    dens <- if (length(v) >= 10 && diff(rng) > 0) {
+      k <- stats::density(v, from = rng[1], to = rng[2], n = n_grid)
+      list(x = round(k$x, 4), y = round(k$y, 6))
+    } else list(x = numeric(0), y = numeric(0))
+    list(sample = keys$sample[i], group = g,
+         replicate = paste(sort(unique(d$replicate[sel])), collapse = ", "),
+         n_cells = length(v), median = med[i], mad = madv[i],
+         diff_from_reference = med[i] - ref_median,
+         diff_from_group = if (alone) NA_real_ else med[i] - g_med[[g]],
+         mad_ratio_to_group = if (alone || g_mad[[g]] <= 0) NA_real_ else madv[i] / g_mad[[g]],
+         median_flag = flag(alone, abs(med[i] - g_med[[g]]) > STAINING_QC_MEDIAN_DIFF),
+         mad_flag = flag(alone, g_mad[[g]] > 0 && madv[i] > STAINING_QC_MAD_RATIO * g_mad[[g]]),
+         density_x = safe_I(dens$x), density_y = safe_I(dens$y))
+  })
+  list(normalizer = normalizer, group_col = group_col, sample_col = sample_col,
+       group_levels = safe_I(group_order), groups = groups,
+       reference = ref, reference_source = if (from_sidebar) "sidebar" else "auto",
+       reference_requested = requested, reference_median = ref_median,
+       reference_median_definition = "median of the sample medians of the reference group",
+       rules = list(mad_ratio = STAINING_QC_MAD_RATIO, median_diff = STAINING_QC_MEDIAN_DIFF, kind = "house rule",
+                    scope = "a sample against the other samples of its own group; a group with one sample is n/a"),
+       n_flagged = sum(vapply(rows, function(r) r$median_flag == "flag" || r$mad_flag == "flag", logical(1))),
+       n_cells = nrow(d), n_samples = length(unique(d$sample)),
+       x_range = rng, x_range_rule = "0.5th-99.5th percentile of all cells (curves only; n, median and MAD use all cells)",
+       mad_definition = "1.4826 x median absolute deviation (stats::mad)",
+       density = "Gaussian kernel, bandwidth nrd0 per row, all cells of the row", rows = rows)
 }
 
 # ---- Data filtering ----

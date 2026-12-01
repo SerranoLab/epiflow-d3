@@ -163,6 +163,7 @@ const App = {
     document.getElementById('tab-nav').classList.remove('hidden');
 
     this.applyPhenotypeOnlyMode(meta.phenotype_only === true);
+    this.setupStainingQC(meta);   // N1: the tab exists only when the file names a normalizer
     this.switchTab('overview');
     this.loadCurrentTab();
   },
@@ -199,7 +200,7 @@ const App = {
       ? [...new Set(Object.values(dc.cofactor_rule))].join(', ') : (dc.cofactor_rule || '—');
     const thinned = dc.n_cells_kept && dc.n_cells_source && Number(dc.n_cells_kept) < Number(dc.n_cells_source)
       ? ` · thinned ${Number(dc.n_cells_source).toLocaleString()} → ${Number(dc.n_cells_kept).toLocaleString()} cells (seed ${dc.ingest_seed})` : '';
-    return `<div style="margin-top:6px;font-size:10px;color:#475569;"><span class="stat-label">Scale:</span> ${dc.value_scale || '—'} · cofactor rule: ${rule} · source: ${dc.source || '—'}${dc.importer_version ? ` · importer ${dc.importer_version}` : ''}${thinned}</div>`;
+    return `<div style="margin-top:6px;font-size:10px;color:#475569;"><span class="stat-label">Scale:</span> ${dc.value_scale || '—'} · cofactor rule: ${rule} · source: ${dc.source || '—'} · normalizer: ${this._escHtml(ensureArray(dc.normalizer_channel).join(', ')) || 'none'}${dc.importer_version ? ` · importer ${dc.importer_version}` : ''}${thinned}</div>`;
   },
 
   populateFilters(meta) {
@@ -346,7 +347,7 @@ const App = {
         this.syncStratifyOptions();   // R18
         this.markStatsStale();        // results were computed with the old comparison variable
         // R33/R34: view tabs follow the comparison variable; run-button tabs re-run on demand.
-        if (['overview', 'ridge', 'violin', 'heatmap'].includes(this.currentTab)) this.loadCurrentTab();
+        if (['overview', 'stainingqc', 'ridge', 'violin', 'heatmap'].includes(this.currentTab)) this.loadCurrentTab();
       });
     }
     // Clear quadrant gate filter
@@ -604,6 +605,7 @@ const App = {
     try {
       switch (this.currentTab) {
         case 'overview':    await this.loadOverview(); break;
+        case 'stainingqc':  await this.loadStainingQC(); break;   // N1
         case 'ridge':       await this.loadRidge(); break;
         case 'violin':      await this.loadViolin(); break;
         case 'heatmap':     await this.loadHeatmap(); break;
@@ -624,6 +626,47 @@ const App = {
       console.error('Tab load error:', err);
     } finally {
       this.hideLoading();
+    }
+  },
+
+  // ===== N1: STAINING QC (the normalizer channel) =====
+
+  // A channel name comes from the uploaded file: escape it before it goes into HTML.
+  _escHtml(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); },
+
+  // Show the tab and fill its selector when the loaded file names a normalizer
+  // (total H3 / H4, stamped by the Import tab); hide it otherwise.
+  setupStainingQC(meta) {
+    const norm = ensureArray(meta.normalizer_channel).map(String);
+    const btn = document.querySelector('.tab-btn[data-tab="stainingqc"]');
+    if (btn) btn.style.display = norm.length ? '' : 'none';
+    const sel = document.getElementById('stainingqc-normalizer');
+    if (sel) {
+      sel.innerHTML = norm.map(n => `<option value="${this._escHtml(n)}">${this._escHtml(n)}</option>`).join('');
+      if (!sel.dataset.bound) { sel.dataset.bound = '1'; sel.addEventListener('change', () => { if (this.currentTab === 'stainingqc') this.loadStainingQC(); }); }
+    }
+    const csv = document.getElementById('stainingqc-export-csv');
+    if (csv && !csv.dataset.bound) {
+      csv.dataset.bound = '1';
+      csv.addEventListener('click', () => { if (this._stainingQC) this._downloadCSV(StainingQC.toCSV(this._stainingQC), `epiflow-staining-qc-${this._stainingQC.normalizer}.csv`); });
+    }
+    this._stainingQC = null;
+  },
+
+  async loadStainingQC() {
+    const sel = document.getElementById('stainingqc-normalizer');
+    this.hideInlineMessage('stainingqc-message');
+    try {
+      const data = await EpiFlowAPI.getStainingQC({ comparison_var: DataManager.getComparisonVar(), ref_level: this.getRefLevel(), normalizer: sel && sel.value ? sel.value : undefined });
+      if (data.error) throw new Error(data.error);
+      this._stainingQC = data;
+      StainingQC.render('stainingqc-chart', data);
+      StainingQC.renderTable('stainingqc-table', data);
+    } catch (err) {
+      this._stainingQC = null;
+      document.getElementById('stainingqc-chart').innerHTML = '';
+      document.getElementById('stainingqc-table').innerHTML = '';
+      this.showInlineMessage('stainingqc-message', err.message, 'error');
     }
   },
 
@@ -1043,6 +1086,8 @@ const App = {
     ['stats-stratify', 'filter-ref-level', 'cells-as-replicates'].forEach(id => {
       document.getElementById(id)?.addEventListener('change', () => this.markStatsStale());
     });
+    // N1: the Staining QC view orders its groups from the reference group and measures differences from it.
+    document.getElementById('filter-ref-level')?.addEventListener('change', () => { if (this.currentTab === 'stainingqc') this.loadStainingQC(); });
     document.getElementById('marker-detail-btn').addEventListener('click', () => this.loadMarkerDetail());
 
     // Marker heatmap metric toggle (EMD/IQR ↔ KS D-stat)
@@ -4083,6 +4128,7 @@ const App = {
     bindExportPair('ridge-export-svg', 'ridge-export-png', 'ridge-chart', 'epiflow-ridge');
     bindExportPair('violin-export-svg', 'violin-export-png', 'violin-chart', 'epiflow-violin');
     bindExportPair('heatmap-export-svg', 'heatmap-export-png', 'heatmap-chart', 'epiflow-heatmap');
+    bindExportPair('stainingqc-export-svg', 'stainingqc-export-png', 'stainingqc-chart', 'epiflow-staining-qc');   // N1
     bindExportPair('pca-export-svg', 'pca-export-png', 'pca-chart-main', 'epiflow-pca');
     // UMAP exports target whichever view is showing: when "split by genotype"
     // is on, export every panel as a single side-by-side comparison figure.
@@ -4283,7 +4329,7 @@ const App = {
     let html = `<div class="report-section"><h2>Import provenance</h2><table class="meta-table">` +
       row('Value scale', dc.value_scale) + row('Source', `${dc.source || '—'}${dc.source_scale ? ` (${dc.source_scale} export)` : ''}${dc.omiq_workflow_id ? ` · OmiQ workflow ${dc.omiq_workflow_id}` : ''}`) +
       row('Importer', `EpiFlow D3 ${dc.importer_version || '—'} · ${dc.import_date || '—'}`) + row('Instrument / panel', `${dc.instrument || '—'} / ${dc.panel || '—'}`) +
-      row('Cofactors (rule)', cof) + row('DNA cofactor / gating cofactor', `${dc.dna_cofactor ?? '—'} / ${dc.dna_gating_cofactor ?? '—'}`) +
+      row('Cofactors (rule)', cof) + row('Normalizer channel', ensureArray(dc.normalizer_channel).length ? `${ensureArray(dc.normalizer_channel).join(', ')} (a per-cell column with its own cofactor; not among the marks or the phenotypic markers; no mark is normalized to it)` : 'none') + row('DNA cofactor / gating cofactor', `${dc.dna_cofactor ?? '—'} / ${dc.dna_gating_cofactor ?? '—'}`) +
       row('Cells', `${dc.n_cells_source ?? '—'} in the file${dc.n_cells_kept && dc.n_cells_source && Number(dc.n_cells_kept) < Number(dc.n_cells_source) ? `, thinned to ${dc.n_cells_kept} at upload (seed ${dc.ingest_seed})` : ''}`);
     if (g) {
       const g2 = Array.isArray(g.g2_threshold) ? g.g2_threshold.map((v, i) => `${Number(v).toFixed(3)} (${ensureArray(g.g2_rule)[i] || ''})`).join('; ') : `${Number(g.g2_threshold).toFixed(3)} (${g.g2_rule})`;
