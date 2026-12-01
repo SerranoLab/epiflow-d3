@@ -1686,6 +1686,16 @@ Rejected alternative. Fuzzy matching on the secondary label: guesses.
 Backing. Audit 2026-11-18 (R41), upload review 2026-12-01.
 Verification. `test_security_upload.R` block 6; `test_omiq_import.R` unchanged expectations on the NPC fixture.
 
+## S6 — Content-Security-Policy in report-only mode; script for subresource-integrity hashes
+Status: done (2026-12-01), report-only; enforcement and the hashes are pending
+
+What changes. `nginx.conf` sends `Content-Security-Policy-Report-Only`: scripts from this site, cdnjs and GoatCounter only; styles from this site, cdnjs and inline (the page and D3 set inline styles); images from this site, `data:` / `blob:` (exports) and GoatCounter; API calls to this site and GoatCounter; no plugins, no framing by other sites. `tools/sri_hashes.sh` computes SHA-384 hashes for d3, three.js and Font Awesome and writes `integrity` / `crossorigin` into `index.html`.
+Benefit. Once enforced, an injected script or a tampered CDN file does not run. The page has no inline `<script>` and no inline event handlers, so no `unsafe-inline` is needed for scripts.
+Cost. Report-only protects nothing; it exists because the policy could not be tried in a browser when it was written. A wrong enforced policy breaks the page, so enforcement waits for one clean pass over every tab (exports included) with DevTools open. The hashes were not computed here (no network): run the script once.
+Rejected alternative. Enforcing immediately; vendoring the libraries into the repo (also sound, removes the CDN dependency, costs about 1 MB in git; revisit for the citable build).
+Backing. Security review 2026-12-01.
+Verification. After deploy: `curl -sI https://epiflow.serranolab.org | grep -i content-security`; browse every tab, console shows no "[Report Only]" lines; then rename the header in both places.
+
 ---
 
 ## Template for the next entry
