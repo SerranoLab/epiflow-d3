@@ -1696,6 +1696,16 @@ Rejected alternative. Enforcing immediately; vendoring the libraries into the re
 Backing. Security review 2026-12-01.
 Verification. After deploy: `curl -sI https://epiflow.serranolab.org | grep -i content-security`; browse every tab, console shows no "[Report Only]" lines; then rename the header in both places.
 
+## U6 — A missing cofactor is shown as missing, and the cell-cycle preview says when it cannot run
+Status: done (2026-12-01), pending browser check
+
+What changes. The cofactor table treats null / 0 / negative as "no cofactor" (JavaScript's `Number(null)` is 0, so a DNA channel that is linear in OmiQ showed OmiQ cofactor 0, suggestion 0 and a chosen value of 0). The DNA row then shows "linear in OmiQ (no cofactor)" with an empty box and a placeholder. The preview does not call the server without a positive DNA cofactor and says what to set; a failed preview writes its error where the preview would be instead of leaving "computing the preview…". The server refuses a DNA gating cofactor that is not positive (`asinh(x / 0)` is infinite for every cell).
+Benefit. Found on the dTAG titration export (FxCycle Violet linear in OmiQ): the preview appeared to run forever.
+Cost. None. Which cofactor to use for a linear DNA channel is still the user's choice; 600 is what the NPC PAX6 panel used and is offered only as a placeholder.
+Rejected alternative. Defaulting the DNA cofactor silently.
+Backing. User report, 1 Dec 2026.
+Verification. Browser: upload the dTAG export; the DNA row is empty with the note; the preview asks for a cofactor; entering 600 draws it. `test_import_headless.R` unchanged.
+
 ---
 
 ## Template for the next entry

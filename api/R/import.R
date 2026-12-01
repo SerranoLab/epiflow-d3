@@ -556,7 +556,7 @@ omiq_run <- function(imp, params, progress = function(...) NULL) {
   dna_cof <- if (!is.na(dna_name)) (if (!is.null(params$dna_cofactor)) as.numeric(params$dna_cofactor) else chosen[[dna_name]]) else NA_real_
   if (!is.na(dna_name) && is.finite(dna_cof)) { chosen[[dna_name]] <- dna_cof; if (!is.null(params$dna_cofactor)) rules[[dna_name]] <- "manual" }
   dna_gating_cof <- if (!is.na(dna_name)) (if (!is.null(params$dna_gating_cofactor)) as.numeric(params$dna_gating_cofactor) else dna_cof) else NA_real_
-  unknown <- vapply(chosen, function(v) !is.finite(v), logical(1))
+  unknown <- vapply(chosen, function(v) !is.finite(v) || v <= 0, logical(1))   # U6: 0 is not a cofactor
   if (any(unknown) && prep$values_are_raw) stop("No cofactor for channel(s): ", paste(names(chosen)[unknown], collapse = ", "), " — set one in the cofactor panel.")
   # transform
   progress("transform", 35, "Applying asinh(x / cofactor) per channel")
@@ -640,7 +640,7 @@ omiq_cc_preview <- function(imp, params, n_points = 6000) {
   cof_default <- function(nm) { r <- Filter(function(x) identical(x$epiflow_name, nm), ins$cofactors); if (length(r)) r[[1]]$default_cofactor else NA_real_ }
   dna_cof <- as.numeric(params$dna_cofactor %||% params$cofactors[["FxCycle"]] %||% cof_default("FxCycle"))
   dna_gating_cof <- as.numeric(params$dna_gating_cofactor %||% dna_cof)
-  if (!is.finite(dna_gating_cof)) stop("No DNA cofactor: set the gating cofactor.")
+  if (!is.finite(dna_gating_cof) || dna_gating_cof <= 0) stop("No DNA cofactor: set a positive DNA cofactor (the DNA row of the cofactor table) or a DNA gating cofactor. A DNA channel that is linear in OmiQ has none in the Scaling CSV.")
   raw_dna <- df[[dna_col]]
   keep <- rep(TRUE, nrow(df))
   if (isTRUE(params$outliers)) {
