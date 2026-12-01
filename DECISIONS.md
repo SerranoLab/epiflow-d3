@@ -1616,6 +1616,16 @@ Three points to settle before building neighborhood differential abundance
    alignment on the marker matrix, checked against a marker known not to
    change, before Milo runs.
 
+## S1 — Session ids from the OS entropy pool, not R's seeded generator
+Status: done (2026-12-01), pending test run
+
+What changes. `generate_session_id()` reads 16 bytes from /dev/urandom (sodium or openssl as fallback) and hex-encodes them; the id keeps its length (prefix + 32).
+Benefit. Ids no longer depend on R's RNG state. Before, `/api/example` seeded 4242 / 7373 and then drew the id, so every demo call returned the same session id (all demo users shared one session) and any upload above the ingest cap was seeded 42 just before its id was drawn. The id is the only access control on a dataset.
+Cost. None for analyses: no statistical code draws from this function.
+Rejected alternative. Saving and restoring `.Random.seed` around `sample()`: still a Mersenne Twister seeded from time and pid.
+Backing. Security review 2026-12-01 (project doc audit-2026-12-01-upload-security).
+Verification. `test_security_upload.R` block 1 (ids differ after identical `set.seed`; two `/api/example` calls return different ids).
+
 ---
 
 ## Template for the next entry
