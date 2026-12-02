@@ -882,6 +882,11 @@ function(session_id, req) {
   # R18: stratifying by the comparison variable can never be fit; say so plainly.
   same_var <- .lmm_same_var_error(params$stratify_by, g$col)
   if (!is.null(same_var)) return(same_var)
+  # R48: the same replicate guard as the all-markers LMM (no p-value, CI or df at N = 1).
+  if (!isTRUE(params$use_cells_as_replicates)) {
+    guard <- .replicate_guard(store$filtered_data, g$col)
+    if (!is.null(guard)) return(c(guard, list(comparison_var = g$col)))
+  }
   result <- fit_stratified_lmm(
     store$filtered_data,
     marker          = params$marker,
@@ -915,26 +920,11 @@ function(session_id, req) {
   markers <- params$markers %||% store$metadata$h3_markers
   if (!is.null(params$selected_markers)) markers <- params$selected_markers
 
-  # Replicate-awareness: mixed-model inference needs >= 2 biological replicates
-  # per group. With one replicate the random effect is unidentifiable, so return
-  # a clear message instead of an opaque "no models could be fit".
-  if (!isTRUE(params$use_cells_as_replicates) &&
-      "replicate" %in% names(store$filtered_data) &&
-      comp_var %in% names(store$filtered_data)) {
-    reps_pg <- tryCatch(
-      store$filtered_data %>%
-        dplyr::distinct(.data[[comp_var]], replicate) %>%
-        dplyr::count(.data[[comp_var]], name = "n_rep"),
-      error = function(e) NULL)
-    if (!is.null(reps_pg) && nrow(reps_pg) > 0 &&
-        min(reps_pg$n_rep, na.rm = TRUE) < 2) {
-      return(list(error = paste0(
-        "This dataset has fewer than 2 biological replicates per group (minimum observed: ",
-        min(reps_pg$n_rep, na.rm = TRUE),
-        "). Mixed-model inference is not identifiable with a single replicate, so no ",
-        "p-values are reported. Use the ridge, violin, and effect-size views to describe ",
-        "the data, and add biological replicates for confirmatory testing.")))
-    }
+  # R48: mixed-model inference needs >= 2 biological replicates in every
+  # compared group; .replicate_guard() is the one rule for every endpoint.
+  if (!isTRUE(params$use_cells_as_replicates)) {
+    guard <- .replicate_guard(store$filtered_data, comp_var)
+    if (!is.null(guard)) return(guard)
   }
 
   result <- tryCatch(
@@ -1008,7 +998,9 @@ function(session_id, req) {
   ref   <- params$ref_level
   strat <- if (!is.null(params$stratify_by) && params$stratify_by != "None") params$stratify_by else NULL
 
-  pw <- tryCatch(
+  # R48: no pairwise contrasts without >= 2 replicates in every compared group.
+  guard <- if (isTRUE(params$use_cells_as_replicates)) NULL else .replicate_guard(store$filtered_data, comp)
+  pw <- if (!is.null(guard)) NULL else tryCatch(
     lmm_pairwise(store$filtered_data, marker = marker, stratify_by = strat,
                  ref_level = ref, comparison_var = comp,
                  h3_marks = store$metadata$h3_markers,
@@ -1025,8 +1017,10 @@ function(session_id, req) {
     marker = marker,
     comparison_var = comp,
     pairwise = if (is.data.frame(pw) && nrow(pw) > 0) pw else list(),
-    pairwise_note = if (!is.data.frame(pw) || nrow(pw) == 0)
+    pairwise_note = if (!is.null(guard)) guard$error else if (!is.data.frame(pw) || nrow(pw) == 0)
       "No pairwise result — need >= 2 groups with sufficient cells." else NULL,
+    needs_replicates = !is.null(guard),
+    replicates_per_group = if (!is.null(guard)) guard$replicates_per_group else NULL,
     emd = emd
   )
 }

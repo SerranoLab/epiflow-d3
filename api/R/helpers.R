@@ -148,6 +148,34 @@ EPIFLOW_LEGACY_WARNING <- paste(
   df
 }
 
+# ---- R48: the replicate guard ------------------------------------------------
+# A replicate-level test needs at least EPIFLOW_MIN_REPLICATES distinct
+# replicates in EVERY compared group. One function answers that for every
+# endpoint that reports such a test: NULL when the data qualify, else a list
+# with the message (the one the all-markers LMM has always given), the
+# replicate count per group and needs_replicates = TRUE. A caller that gets a
+# non-NULL guard reports no p-value, confidence interval or adjusted p.
+EPIFLOW_MIN_REPLICATES <- 2
+.replicates_per_group <- function(data, comparison_var) {
+  if (!comparison_var %in% names(data) || !"replicate" %in% names(data)) return(integer(0))
+  d <- unique(data.frame(g = as.character(data[[comparison_var]]), r = as.character(data$replicate), stringsAsFactors = FALSE))
+  d <- d[!is.na(d$g) & !is.na(d$r), , drop = FALSE]
+  tab <- table(d$g)
+  stats::setNames(as.integer(tab), names(tab))
+}
+.replicate_guard_message <- function(min_observed) paste0(
+  "This dataset has fewer than 2 biological replicates per group (minimum observed: ", min_observed,
+  "). Mixed-model inference is not identifiable with a single replicate, so no ",
+  "p-values are reported. Use the ridge, violin, and effect-size views to describe ",
+  "the data, and add biological replicates for confirmatory testing.")
+.replicate_guard <- function(data, comparison_var, min_reps = EPIFLOW_MIN_REPLICATES) {
+  n <- .replicates_per_group(data, comparison_var)
+  if (!length(n)) return(NULL)             # no grouping or no replicate column: nothing to guard here
+  if (all(n >= min_reps)) return(NULL)
+  list(error = .replicate_guard_message(min(n)), needs_replicates = TRUE,
+       min_replicates_required = min_reps, replicates_per_group = as.list(n))
+}
+
 # TRUE when the session's file carries a usable cofactor; endpoints that
 # back-transform or stress-test the cofactor call this and return the R21
 # error otherwise.
@@ -1117,6 +1145,11 @@ compute_cycle_distribution <- function(data, comparison_var = "genotype") {
       total = total
     )
 
+  # R48: with fewer than 2 replicates in any compared group no p-value leaves
+  # this function (the chi-square below keeps its statistic, df and Cramer's V
+  # as description; its p and the per-phase replicate tests are withheld).
+  guard <- .replicate_guard(data, comparison_var)
+
   # Statistical test for cell cycle distribution differences
   # Use replicate-level proportions (avoids pseudoreplication with 300K+ cells)
   chi_square <- tryCatch({
@@ -1176,12 +1209,16 @@ compute_cycle_distribution <- function(data, comparison_var = "genotype") {
       )
     }
   }, error = function(e) NULL)
+  if (!is.null(guard) && !is.null(chi_square)) {
+    chi_square$p_value <- NULL; chi_square$phase_tests <- NULL
+    chi_square$test_note <- "Chi-square statistic and Cramer's V on pooled cells, shown as description only."
+  }
 
-  list(
+  c(list(
     proportions = as.data.frame(proportions),
     chi_square = chi_square,
     comparison_var = comparison_var
-  )
+  ), if (!is.null(guard)) list(replicate_note = guard$error, needs_replicates = TRUE, replicates_per_group = guard$replicates_per_group))
 }
 
 # ---- Correlation analysis ----
@@ -1293,9 +1330,13 @@ compute_correlations <- function(data, h3_markers, method = "pearson",
         rep_p <- matrix(NA, nrow = length(rep_markers), ncol = length(rep_markers),
                         dimnames = list(rep_markers, rep_markers))
         n_reps <- nrow(rep_numeric)
+        # R48: a replicate-level p needs >= 2 replicates in every compared
+        # group. Without that the replicate-level matrix stays as description
+        # and no p-value is returned.
+        rep_guard <- .replicate_guard(data, comparison_var)
         for (i in 1:(length(rep_markers) - 1)) {
           for (j in (i + 1):length(rep_markers)) {
-            if (n_reps >= 4) {
+            if (is.null(rep_guard) && n_reps >= 4) {
               tt <- suppressWarnings(cor.test(rep_numeric[[i]], rep_numeric[[j]], method = method))
               rep_p[i, j] <- tt$p.value
               rep_p[j, i] <- tt$p.value
@@ -1303,9 +1344,15 @@ compute_correlations <- function(data, h3_markers, method = "pearson",
           }
         }
         result$replicate_matrix <- as.data.frame(rep_cor) %>% tibble::rownames_to_column("marker")
-        result$replicate_p_values <- as.data.frame(rep_p) %>% tibble::rownames_to_column("marker")
         result$n_replicates <- n_reps
-        result$replicate_note <- "Replicate-level correlations: markers aggregated to per-replicate means. p-values reflect biological variability."
+        if (is.null(rep_guard)) {
+          result$replicate_p_values <- as.data.frame(rep_p) %>% tibble::rownames_to_column("marker")
+          result$replicate_note <- "Replicate-level correlations: markers aggregated to per-replicate means. p-values reflect biological variability."
+        } else {
+          result$replicate_note <- rep_guard$error
+          result$needs_replicates <- TRUE
+          result$replicates_per_group <- rep_guard$replicates_per_group
+        }
       }
     }, error = function(e) {
       # Silently skip if replicate-level fails
@@ -1363,7 +1410,10 @@ compute_cycle_marker_analysis <- function(data, phase = NULL, comparison_var = "
   # Per-marker statistical test — replicate-aware to avoid pseudoreplication
   # Aggregate to replicate-level means, then use t-test (proper biological replicates)
   has_replicates <- "replicate" %in% names(data)
-  stats_results <- lapply(markers, function(mk) {
+  # R48: one guard for every marker and for both branches (two groups, three or
+  # more): fewer than 2 replicates in any compared group means no test at all.
+  guard <- if (has_replicates) .replicate_guard(data, comparison_var) else NULL
+  stats_results <- lapply(if (is.null(guard)) markers else character(0), function(mk) {
     mk_data <- data %>% dplyr::filter(H3PTM == mk)
     tryCatch({
       if (length(groups) == 2) {
@@ -1449,15 +1499,15 @@ compute_cycle_marker_analysis <- function(data, phase = NULL, comparison_var = "
     }
   }
 
-  list(
+  c(list(
     summary = as.data.frame(summary_data),
-    stats = as.data.frame(stats_results),
+    stats = if (is.null(guard)) as.data.frame(stats_results) else list(),
     violins = safe_I(violins),
     phase = phase %||% "all",
     n_cells = nrow(cells),
     markers = safe_I(as.character(markers)),
     groups = safe_I(as.character(groups))
-  )
+  ), if (!is.null(guard)) list(stats_note = guard$error, needs_replicates = TRUE, replicates_per_group = guard$replicates_per_group))
 }
 
 # ============================================================================

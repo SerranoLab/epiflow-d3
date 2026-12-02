@@ -1778,6 +1778,7 @@ const App = {
 
   async runLMM() {
     this.showLoading('Fitting linear mixed model...');
+    this.hideInlineMessage('stats-message');
     try {
       const marker = document.getElementById('stats-marker').value;
       const stratify = document.getElementById('stats-stratify').value;
@@ -1790,9 +1791,19 @@ const App = {
         ref_level: refLevel,
         use_cells_as_replicates: this.getCellsAsReplicates()
       });
+      // R48: a refused model (fewer than 2 replicates per group, or any other reason) is a message, never an empty table.
+      if (data.error) { this.showStatsRefusal(data.error); return; }
       this.renderStatsTable(ensureArray(data.results));
-    } catch (err) { alert('LMM error: ' + err.message); }
+    } catch (err) { this.showStatsRefusal(err.message); }   // the API client throws on an error payload: same message, in the page
     finally { this.hideLoading(); }
+  },
+
+  // R48: the Statistics table when the server reports no test. The previous
+  // table is removed so no earlier p-value stays on screen under the message.
+  showStatsRefusal(message) {
+    const esc = this._escHtml(message);
+    document.getElementById('stats-results').innerHTML = `<p class="replicate-note" style="padding:10px 12px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${esc}</p>`;
+    this.showInlineMessage('stats-message', esc, 'error');
   },
 
   async runAllMarkers() {
@@ -1813,7 +1824,7 @@ const App = {
       });
 
       if (data.error) {
-        this.showInlineMessage('stats-message', data.error, 'error');
+        this.showStatsRefusal(data.error);   // R48: also clears a table from an earlier run
         return;
       }
 
@@ -1925,7 +1936,7 @@ const App = {
       });
       html += `</tbody></table>${this.lmmFlagFooter(pw)}`;
     } else if (data.pairwise_note) {
-      html += `<p style="font-size:11px;color:#92400e;">${data.pairwise_note}</p>`;
+      html += `<p class="replicate-note" style="font-size:11px;color:#92400e;">${this._escHtml(data.pairwise_note)}</p>`;
     }
 
     // ---- Replicate-level EMD test ----
@@ -1970,7 +1981,9 @@ const App = {
       CellCyclePlot.render('cellcycle-chart', data);
       if (data.chi_square) {
         const cs = data.chi_square;
-        const sig = Number(cs.p_value) < 0.05;
+        // R48: with fewer than 2 replicates in a group the server sends no p-value; the cell says so.
+        const hasP = cs.p_value !== null && cs.p_value !== undefined && Number.isFinite(Number(cs.p_value));
+        const sig = hasP && Number(cs.p_value) < 0.05;
         const cramersV = cs.cramers_v ? Number(cs.cramers_v).toFixed(3) : 'N/A';
         const testNote = cs.test_note || '';
         // Cramér's V is the meaningful effect size with large N
@@ -1984,17 +1997,18 @@ const App = {
               <td>Chi-square</td>
               <td>${Number(cs.statistic).toFixed(2)}</td>
               <td>${cs.df}</td>
-              <td class="${sig ? 'sig' : 'ns'}">${fmtP(cs.p_value)}</td>
+              <td class="${sig ? 'sig' : 'ns'}">${hasP ? fmtP(cs.p_value) : 'not reported (fewer than 2 replicates per group)'}</td>
               <td>Cramér's V = ${cramersV} <span style="font-size:9px;color:#94a3b8;">(${effectInterpretation})</span></td>
               <td style="font-size:11px;">
-                ${Number(cs.cramers_v) < 0.1 
+                ${!hasP ? 'Description only: no test is reported for this file.' : Number(cs.cramers_v) < 0.1 
                   ? '<span style="color:#16a34a;">✓ Negligible effect size — differences are statistically but not biologically meaningful with this N</span>'
                   : sig ? '<span style="color:#dc2626;">⚠ Significant — interpret H3-PTM changes with caution</span>'
                   : '<span style="color:#16a34a;">✓ No significant composition difference</span>'}
               </td>
             </tr>
           </table>
-          ${testNote ? `<p style="font-size:10px;color:#64748b;margin:4px 0 0;"><i class="fas fa-info-circle"></i> ${testNote}</p>` : ''}`;
+          ${testNote ? `<p style="font-size:10px;color:#64748b;margin:4px 0 0;"><i class="fas fa-info-circle"></i> ${testNote}</p>` : ''}
+          ${data.replicate_note ? `<p class="replicate-note" style="margin:6px 0 0;padding:8px 10px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${this._escHtml(data.replicate_note)}</p>` : ''}`;
         this.addCSVExportButton('cellcycle-stats', 'epiflow-cellcycle-stats.csv');
       }
 
@@ -2033,9 +2047,11 @@ const App = {
     try {
       const compVar = DataManager.getComparisonVar();
       const results = [];
+      let noTestReason = '';   // R48
 
       for (const phase of phases) {
         const data = await EpiFlowAPI.getCellCycleMarkers({ phase, comparison_var: compVar });
+        if (data.stats_note) noTestReason = data.stats_note;
         if (!data.error) {
           const stats = ensureArray(data.stats);
           stats.forEach(s => {
@@ -2052,8 +2068,9 @@ const App = {
       }
 
       if (!results.length) {
-        document.getElementById('cellcycle-phase-stats').innerHTML =
-          '<p style="color:#94a3b8;padding:12px;">No statistical results available</p>';
+        document.getElementById('cellcycle-phase-stats').innerHTML = noTestReason
+          ? `<p class="replicate-note" style="padding:10px 12px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${this._escHtml(noTestReason)}</p>`
+          : '<p style="color:#94a3b8;padding:12px;">No statistical results available</p>';
         return;
       }
 
@@ -2200,6 +2217,9 @@ const App = {
         });
         html += '</tbody></table>';
         document.getElementById('cellcycle-phase-stats').innerHTML = html;
+      } else {
+        // R48: no test (fewer than 2 replicates per group, or nothing estimable): the reason replaces the table.
+        document.getElementById('cellcycle-phase-stats').innerHTML = `<p class="replicate-note" style="padding:10px 12px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${this._escHtml(data.stats_note || 'No marker test could be computed for this selection.')}</p>`;
       }
 
       // Render mini-violins of marker distributions per condition
@@ -2869,7 +2889,11 @@ const App = {
           : '';
         html += `<p style="font-size:10px;color:#94a3b8;margin-top:4px;">${refNote}LMM: marker ~ ${targetVar} + (1|replicate). Significant at BH-adjusted p<0.05. · = not significant. - = insufficient data.</p>`;
 
+        if (data.consistency_note) html += `<p class="replicate-note" style="font-size:11px;color:#92400e;margin-top:4px;">${this._escHtml(data.consistency_note)}</p>`;
         document.getElementById('diag-consistency').innerHTML = html;
+      } else if (data.consistency_note) {
+        // R48: no per-identity model (fewer than 2 replicates per group): the reason, not an empty section.
+        document.getElementById('diag-consistency').innerHTML = `<h4 style="margin:12px 0 4px;"><i class="fas fa-check-double"></i> Signature Consistency Across Identities</h4><p class="replicate-note" style="padding:10px 12px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${this._escHtml(data.consistency_note)}</p>`;
       }
 
       // 4. Stratified signatures heatmap — check degenerate case FIRST
