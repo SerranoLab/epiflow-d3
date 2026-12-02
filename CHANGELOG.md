@@ -3,6 +3,53 @@
 Earlier release notes: `CHANGELOG_v1.2.0.md`. Finding IDs (R1 …, L1 …) refer to
 the September 2026 publication audit; each has an entry in `DECISIONS.md`.
 
+## EpiFlow D3 v1.8.0 — 2026-12-02
+
+Total H3 becomes a normalizer with its own QC view; replicate-level tests are
+guarded in one place; the Volcano tab is removed. Findings N1, R47, R48, R50a,
+S8 (`DECISIONS.md`).
+
+### Behaviour changes
+- **R50a** The Volcano tab is removed, with its exports, its report section,
+  its Methods wording and the |β| > 0.1 display rule. The forest plot and the
+  Statistics table are the display for all-markers results.
+- **R48** With fewer than 2 replicates in any compared group, no replicate-level
+  p-value, adjusted p or confidence interval is returned by the single-marker
+  LMM, marker detail, cell-cycle markers, cell cycle, the replicate-level
+  correlation p or the per-identity consistency LMM (the all-markers LMM
+  already refused). Each shows one message instead. A stratified LMM no longer
+  reports a stratum in which a group has a single replicate.
+- **N1** A file imported from 1.8.0 on keeps total H3 / H4 out of the marker
+  lists. Files imported earlier still list it as a phenotypic marker;
+  re-import to get the role.
+
+### Added
+- **N1** Channel role "normalizer" for total H3 / H4: transformed with its own
+  cofactor, stored as a per-cell column, stamped as `normalizer_channel`, never
+  among the H3 marks or phenotypic markers. The Import tab's channel table lets
+  the user change any measured channel's role. New "Staining QC" tab: density
+  per sample, one dot per sample at its median against the reference-group
+  median, and a table (n cells, median, MAD, difference from the reference
+  group, two house-rule flags against the sample's own group). No mark is
+  normalized to the channel.
+- **S8** `tools/predeploy_check.sh`: builds the image and tests it as uid 10001
+  before `docker compose up` (deploy flow in HANDOFF.md).
+- Tests: `test_normalizer_gates.R`, `test_titration_tab.R`,
+  `test_replicate_guard.R`.
+
+### Fixed
+- **R47** The Titration tab posted to the static file server when the page was
+  opened at 127.0.0.1 and showed a JSON parse error. It now uses the shared API
+  address, reports a non-JSON or non-2xx answer with its status and endpoint,
+  and says when a file has no concentration series or no negative population.
+- The import result card printed "blank excluded: [object Object]" for an
+  export without a blank.
+
+### Not in this release
+R49 (replicate-level cell-cycle fractions replacing the pooled-cell chi-square,
+which is still shown when every group has 2 or more replicates), R50b
+(violins), N2 (gate paths as columns), S7, S6b, L18: see HANDOFF.md.
+
 ## EpiFlow D3 v1.7.2 — 2026-12-01
 
 Hotfix. 1.7.1 on the droplet could not create a session: every upload and
