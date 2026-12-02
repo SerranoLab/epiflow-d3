@@ -35,18 +35,20 @@ check(has(f, "const simpleSig = ensureArray(data.significance || []);"), "render
 check(has("USER_GUIDE.md", "Welch t-test on replicate means"), "USER_GUIDE names the violin test")
 check(ver_of("violinPlot.js") >= "1.2.5", "violinPlot.js cache-busting bump (>= 1.2.5)")
 
-# ---- L4 + R20: volcano/forest name the LMM β in arcsinh units and the BH-adjusted p; no fold change anywhere ----
-cat("\n--- L4 + R20 volcano / forest labels ---\n")
-v <- "frontend/js/charts/volcanoPlot.js"; fo <- "frontend/js/charts/forestPlot.js"
-check(has(v, "neg_log10_p: -Math.log10(d[pField])") && has(v, "const pField = usesAdj ? 'p_adj' : 'p.value';"), "volcano y and rule use p_adj (BH) when present")
-check(has(v, "LMM β (difference vs reference, arcsinh units)") && has(fo, "LMM β (difference vs reference, arcsinh units)"), "volcano and forest x axes name β in arcsinh units")
-check(lacks(v, "'Effect size (β)'") && lacks(fo, "'Effect size (β)'") && lacks(v, "'-log₁₀(p-value)'") && lacks(v, "Significant: p<0.05"), "old 'Effect size (β)', '-log₁₀(p-value)' and 'Significant: p<0.05' labels are gone")
-check(has(v, "display cut, not a test"), "volcano subtitle calls |β| > 0.1 a display cut")
+# ---- L4 + R20 (forest), R50a: the Volcano tab is removed; no fold change anywhere ----
+cat("\n--- L4 + R20 forest labels; R50a no Volcano tab ---\n")
+fo <- "frontend/js/charts/forestPlot.js"
+check(has(fo, "LMM β (difference vs reference, arcsinh units)"), "forest x axis names β in arcsinh units")
+check(lacks(fo, "'Effect size (β)'"), "old 'Effect size (β)' label is gone")
 for (d in c("README.md", "USER_GUIDE.md", "frontend/js/app.js"))
   check(lacks(d, "fold-change") && lacks(d, "fold change") && lacks(d, "Log₂") && lacks(d, "log₂ fold"), sprintf("%s has no fold-change / log₂ wording", d))
-check(has("README.md", "−log₁₀ BH-adjusted p") && has("USER_GUIDE.md", "−log₁₀ BH-adjusted p"), "README and USER_GUIDE describe the volcano as β vs −log₁₀ BH-adjusted p")
-check(has("frontend/js/app.js", "The volcano plot shows β (arcsinh units) against −log₁₀ of the BH-adjusted p") && has("frontend/js/app.js", "the volcano against −log₁₀ of the BH-adjusted p"), "both Methods texts carry the volcano sentence")
-check(ver_of("volcanoPlot.js") >= "1.2.6" && ver_of("forestPlot.js") >= "1.2.8", "volcanoPlot / forestPlot cache-busting bumps")
+check(!file.exists("frontend/js/charts/volcanoPlot.js"), "R50a: volcanoPlot.js is deleted")
+low <- function(f) tolower(paste(lines_of(f), collapse = "\n"))
+for (d in c("frontend/index.html", "frontend/js/app.js", "frontend/js/charts/markerHeatmap.js", "frontend/js/charts/forestPlot.js", "README.md", "USER_GUIDE.md", "EpiFlow_D3_User_Guide.qmd", "EpiFlow_D3_Quick_Start.qmd"))
+  check(!grepl("volcano", low(d), fixed = TRUE), sprintf("R50a: %s does not mention a volcano (tab, chart, export, report, Methods, docs)", d))
+check(lacks("frontend/js/app.js", "|β| > 0.1") && lacks("frontend/js/charts/forestPlot.js", "> 0.1"), "R50a: the |β| > 0.1 display rule is gone")
+check(has("frontend/js/app.js", "The forest plot shows every marker's β with its 95% interval; the BH-adjusted p-values are in the Statistics table.") && has("frontend/js/app.js", "forest plots show β in arcsinh units with 95% intervals."), "R50a: both Methods texts describe the forest plot as the all-markers display")
+check(ver_of("forestPlot.js") >= "1.2.8", "forestPlot cache-busting bump")
 
 # ---- L5: overview summaries are labelled mean ± SD, not box-and-whisker ----
 cat("\n--- L5 overview mean ± SD labels ---\n")

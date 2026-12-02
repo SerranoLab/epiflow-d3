@@ -178,7 +178,6 @@ Your data needs to be in \texttt{.rds} format. Use the \textbf{OMIQ $\rightarrow
 \item Review results:
   \begin{itemize}
   \item \textbf{Forest Plot}: effect sizes with confidence intervals across all markers
-  \item \textbf{Volcano Plot}: significance vs.\ fold-change --- top corners are the hits
   \item \textbf{Violin Plots}: now show p-values and effect sizes on each plot
   \end{itemize}
 \item \textbf{Stratify by cell cycle}: re-run with ``Stratify by $\rightarrow$ Cell Cycle'' to find phase-specific effects

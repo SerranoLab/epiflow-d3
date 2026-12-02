@@ -315,10 +315,6 @@ Visualizes effect sizes with 95\% confidence intervals across all markers simult
 
 **Stratification**: Use the stratify dropdown to generate separate forest plots per cell cycle phase, identity, or other variable.
 
-## Volcano Plot
-
-Log$_2$ fold-change vs. $-$log$_{10}$ adjusted p-value. Markers in the upper corners are both statistically significant and biologically meaningful. Threshold lines indicate significance and fold-change cutoffs.
-
 ## Cell Cycle Analysis
 
 The **Cell Cycle** tab provides phase-specific marker comparisons:

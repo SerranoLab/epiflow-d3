@@ -1758,6 +1758,18 @@ Rejected alternative. A guard per endpoint (that is how four were missed).
 Backing. Found on Exp 123, 1 Dec 2026; CLAUDE.md, "the biological replicate is the unit of inference".
 Verification. `test_replicate_guard.R`: the guard in-process; the five endpoints at N = 1 (synthetic 3 × 1, 2 × 1, 2 vs 1; the Exp 123 fixture by dose and filtered to two doses) return the one message and no p-like field; correlation and signatures-diagnostic likewise (blocks 04 and 14b); at N = 2 (synthetic) and N = 4 (NPC fixture) they report as before; the frontend strings. Browser pass on the Exp 123 fixture: Statistics, marker detail and Cell Cycle show the message, no alert, no NaN.
 
+## R50a — The Volcano tab is removed; the forest plot is the display for all-markers results
+Status: done (2026-12-02)
+
+What changes. The Volcano tab, its chart (`volcanoPlot.js`), its SVG / PNG export buttons, its entry in the HTML report and in the report's chart picker, the two Methods sentences that described it, and the |β| > 0.1 display rule are removed. README, USER_GUIDE and the two Quarto guides no longer describe it. The all-markers LMM result is shown by the Statistics table (estimate, interval, p, BH-adjusted p) and the forest plot (β with its 95% interval per marker).
+Benefit. One display per result. The volcano put a p-value on an axis and drew a |β| > 0.1 line that was a labelling cut, not a test; with 6 to 12 markers it showed nothing the forest plot does not, and it invited reading the cut as a threshold.
+Cost. Behaviour change: a tab users may know is gone. Reports generated from 1.8.0 on have no volcano section.
+Not done, on purpose. Violins are not touched (R50b, next session). The forest plot is unchanged; it still colours a marker by its unadjusted p < 0.05 (interval excludes 0), while BH-adjusted p is in the table. That mismatch is noted here and left for a decision.
+Not rebuilt. `README.html` and the two PDF guides are build outputs and still mention the volcano until they are rendered again.
+Rejected alternative. Keeping the tab with corrected wording (R20 already did that; the display itself is the problem).
+Backing. Decision of 2 Dec 2026.
+Verification. `test_labels.R`, block "L4 + R20 forest labels; R50a no Volcano tab": the file is deleted and no frontend file, Methods text or source doc mentions a volcano or the 0.1 rule. Browser: the tab bar has no Volcano; All Markers draws the table, forest plot and marker heatmap with no JS error.
+
 ---
 
 ## Template for the next entry
