@@ -7,7 +7,7 @@
 // for backward comparison. Sign of the EMD direction is shown via diverging
 // blue-red palette so readers can see which group is shifted.
 //
-// Designed to live alongside the volcano + forest plots in the Statistical
+// Designed to live alongside the forest plot in the Statistical
 // Analysis tab. Same star-significance + ns convention as the cell-cycle
 // summary heatmap so the visual language is consistent.
 //

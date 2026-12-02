@@ -89,7 +89,7 @@ const EpiFlowAPI = {
       xhr.send(formData);
     });
   },
-  async importInspect(importId)       { return this._postNoSession(`/api/import/inspect/${importId}`, {}); },
+  async importInspect(importId, b)    { return this._postNoSession(`/api/import/inspect/${importId}`, b || {}); },   // N1: b.roles
   async importCcPreview(importId, b)  { return this._postNoSession(`/api/import/cc-preview/${importId}`, b || {}); },
   async importRun(importId, body)     { return this._postNoSession(`/api/import/run/${importId}`, body || {}); },
   async importProgress(importId) {
@@ -140,6 +140,7 @@ const EpiFlowAPI = {
   async getCellCycleData(params) { return this._post(`/api/viz/cellcycle/${this.sessionId}`, params); },
   async getCellCycleMarkers(params) { return this._post(`/api/viz/cellcycle-markers/${this.sessionId}`, params); },
   async getOverview(params) { return this._cachedPost(`/api/data/overview/${this.sessionId}`, params || {}); },
+  async getStainingQC(params) { return this._post(`/api/qc/staining/${this.sessionId}`, params || {}); },   // N1
 
   // ---- Statistics endpoints ----
   async runLMM(params) { return this._post(`/api/stats/lmm/${this.sessionId}`, params); },

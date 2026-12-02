@@ -1,3 +1,53 @@
+# EpiFlow D3 — handoff (2026-12-02; v1.8.0 on a branch, not merged, not deployed)
+
+## State on 2026-12-02 (read this first; the sections below it are from 2026-10-02)
+
+- Branch `features/normalizer-role`, pushed to origin as a backup. It is
+  `main` (1.7.2) plus N1, R47, R48, R50a, S8 and the 1.8.0 release prep.
+  **Not merged, no tag, not deployed.** Production runs what `main` holds.
+- To ship: merge to `main`, tag `v1.8.0`, then the deploy flow below. The API
+  code changed, so the image is rebuilt; run `tools/predeploy_check.sh` first
+  (it has never been run: no Docker on the development Mac).
+- Unpublished fixtures, git-ignored, needed by some test blocks (they print
+  `[SKIP]` without them): `tests/fixtures/omiq/dtag_*` and `exp123_*`, built by
+  `tools/make_omiq_fixtures.R` (variables documented in that file).
+  `test_titration_tab.R` block 5 needs `EPIFLOW_EXP123_DIR`.
+
+### Deferred to the next session, in this order
+
+1. **R49 — cell-cycle fractions.** Replace the Cell Cycle tab's chi-square on
+   pooled cells (a cell-level p shown as "p-value"; still displayed when every
+   group has 2 or more replicates) by replicate-level per-phase tests following
+   propeller (Phipson et al. 2022). Approved in outline: one fraction per
+   replicate and phase, **logit** transform with propeller's 0.5-count offset,
+   **no limma** (no empirical-Bayes moderation; say so), BH across phases, the
+   R48 guard; lead with the difference in percentage points against the
+   reference group and draw every replicate as a dot; state that fractions are
+   compositional; show the `cell_cycle_gating` source and refuse when it is
+   "none"; remove the chi-square from payload, header, verdict and CSV;
+   CHANGELOG as a behaviour change. **Still open: the test for 3 or more
+   groups** (one omnibus p per phase vs per-contrast p-values). Check the
+   logit vs arcsin-sqrt statement against the paper before citing it.
+2. **N2 — OmiQ gate paths as columns.** Plan approved (plan file of
+   2026-12-01 plus these changes): a cell whose path ends before the identity
+   level keeps its own leaf label; on a parent collision (the same label under
+   two parents, as in Exp 123) the identity choice is "full path" or "this
+   level", default full path, stated in the Gate paths table; cell-cycle source
+   "none" (`cell_cycle = "Not gated"`, `source = "none"`), also for an export
+   with no DNA channel; the Titration note suggests the cell-cycle reference
+   only when the file has gated phases.
+3. **R50b — violins.** Report the replicate MEDIAN (today's test uses replicate
+   means), show one dot per replicate, take the test from the declared design,
+   and show a "test card" (summary, test, unit, n, justification).
+4. **S7** timed `prune_idle_sessions()` (every 5 min, `later`), **S6b** CSP
+   from report-only to enforced in `nginx.conf` (browser pass of 2026-12-01 was
+   clean), **L18** 26 `<label>` elements in `index.html` without an associated
+   field.
+- Also noted, undecided: the forest plot colours a marker by unadjusted
+  p < 0.05 while the table carries BH-adjusted p (DECISIONS R50a);
+  `CITATION.cff` says version 1.1.0; `README.html` and the PDF guides are stale
+  build outputs.
+
 # EpiFlow D3 — handoff (2026-10-02; v1.7.0 deployed)
 
 ## State
@@ -12,9 +62,12 @@
 - Deploy flow (always; never `git checkout <tag>` on the droplet):
   ```bash
   cd /opt/epiflow-d3 && git pull --ff-only origin main
+  bash tools/predeploy_check.sh       # S8: builds the image and tests it as uid 10001; stop here if it exits non-zero
   docker compose up -d --build        # only when api/R/ or the Dockerfile changed
   curl -s http://127.0.0.1:8000/api/health
   ```
+  The check exists because 1.7.1 passed every test on macOS and failed in the
+  Linux container (DECISIONS S1 follow-up, S8). It does not restart anything.
 - `EPIFLOW_CORES=1` in both compose files (R31) until the `docker stats`
   memory check on the 416k file. The import job forks one child per run
   (`parallel::mcparallel`), independent of that setting.

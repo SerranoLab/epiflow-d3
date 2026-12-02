@@ -18,6 +18,11 @@ OMIQ_SEP <- "___"
 OMIQ_DNA_RE  <- "fxcycle|^dna[0-9]*$|^dna$|sytox|dapi|hoechst|propidium|^pi$|7-?aad"
 OMIQ_PH3_RE  <- "phs10h3|phh3|^ph3$|h3s10|h3ph|phos.*h3"
 OMIQ_H3_RE   <- "^H3"
+# N1: total H3 / total H4 is the staining normalizer, not a mark and not a
+# phenotypic marker ("Total H3", "total_H4", "TotalH3").
+OMIQ_NORM_RE <- "^total[ _-]?h[34]$"
+# Roles of the measured channels: each is transformed with its own cofactor.
+OMIQ_MEASURED_ROLES <- c("h3", "phenotypic", "normalizer", "dna", "ph3")
 OMIQ_FILTER_RE <- "filter|gate|cluster|population|fsom|subset"
 OMIQ_FILE_RE <- "omiqfileindex|file_?index|^file$|filename"
 OMIQ_ROW_RE  <- "orig_row|row_?number|^rowid$|^eventid$"
@@ -45,6 +50,7 @@ omiq_role <- function(column, clean, is_numeric) {
   if (!is_numeric) return(if (grepl(OMIQ_FILTER_RE, lcol)) "filter" else "meta")
   if (grepl(OMIQ_DNA_RE, lc))     return("dna")
   if (grepl(OMIQ_PH3_RE, lc))     return("ph3")
+  if (grepl(OMIQ_NORM_RE, lc))    return("normalizer")
   if (grepl(OMIQ_H3_RE, clean))   return("h3")
   "phenotypic"
 }
@@ -104,9 +110,26 @@ omiq_read_export <- function(path, nrows = -1) {
   df
 }
 
+# The role overrides in force for an import: the request's `roles` when the
+# body carries that key (an empty object means "no overrides"), else the roles
+# the last inspect stored. Returned in one canonical form (NULL when empty,
+# one string per column, sorted by column) so two equal sets compare identical.
+omiq_roles_norm <- function(roles) {
+  roles <- roles[!vapply(roles, is.null, logical(1))]
+  if (!length(roles)) return(NULL)
+  roles <- lapply(roles, function(r) as.character(r)[1])
+  roles[order(names(roles))]
+}
+omiq_roles_for <- function(params, imp) if ("roles" %in% names(params)) omiq_roles_norm(params$roles) else imp$roles
+
 # One row per column of the export: column, primary, secondary, clean_name,
-# epiflow_name, role, is_numeric.
-omiq_channels <- function(df) {
+# epiflow_name, role, role_auto, is_numeric.
+# N1: `roles` is an optional named list (export column -> role) with the
+# user's changes from the Import tab's channel table. Only a measured channel
+# (numeric column) can change role, and only to another measured role; the
+# EpiFlow name is recomputed from the final role (dna -> FxCycle, ph3 -> phH3).
+# `role_auto` keeps what the name-based rule said.
+omiq_channels <- function(df, roles = NULL) {
   cols <- names(df)
   is_num <- vapply(df, is.numeric, logical(1))
   has_sep <- grepl(OMIQ_SEP, cols, fixed = TRUE)
@@ -114,10 +137,23 @@ omiq_channels <- function(df) {
   secondary <- ifelse(has_sep, sub(paste0("^.*", OMIQ_SEP), "", cols), "")
   clean <- vapply(cols, omiq_clean_name, character(1))
   role <- mapply(omiq_role, cols, clean, is_num, USE.NAMES = FALSE)
+  role_auto <- role
+  roles <- roles[!vapply(roles, is.null, logical(1))]
+  if (length(roles)) {
+    unknown <- setdiff(names(roles), cols)
+    if (length(unknown)) stop("role given for a column that is not in the export: ", paste(unknown, collapse = ", "))
+    for (col in names(roles)) {
+      new <- as.character(roles[[col]])[1]; i <- match(col, cols)
+      if (!new %in% OMIQ_MEASURED_ROLES) stop("unknown role '", new, "' for ", col, " (roles: ", paste(OMIQ_MEASURED_ROLES, collapse = ", "), ")")
+      if (!role[i] %in% OMIQ_MEASURED_ROLES) stop(col, " is not a measured channel (", role[i], "); its role cannot be changed")
+      role[i] <- new
+    }
+    for (one in c("dna", "ph3")) if (sum(role == one) > 1) stop("more than one channel has the role '", one, "': ", paste(cols[role == one], collapse = ", "))
+  }
   epi <- mapply(omiq_column_name, clean, role, USE.NAMES = FALSE)
   data.frame(column = cols, primary = unname(primary), secondary = unname(secondary),
              clean_name = unname(clean), epiflow_name = unname(epi), role = unname(role),
-             is_numeric = unname(is_num), stringsAsFactors = FALSE)
+             role_auto = unname(role_auto), is_numeric = unname(is_num), stringsAsFactors = FALSE)
 }
 
 # The OmiQ Scaling CSV: Feature Name (Primary), Feature Name (Secondary),
@@ -253,7 +289,7 @@ omiq_sample_sheet <- function(path, files, export_cols = character(0)) {
 # channels all stay below 50 in absolute value is refused as already
 # transformed; a declared-scaled file with values above 500 is refused as raw.
 omiq_scale_check <- function(df, channels, declared = "raw") {
-  chan <- channels$column[channels$role %in% c("h3", "phenotypic", "dna", "ph3")]
+  chan <- channels$column[channels$role %in% OMIQ_MEASURED_ROLES]
   mx <- vapply(chan, function(c) max(abs(df[[c]]), na.rm = TRUE), numeric(1))
   if (identical(declared, "raw") && all(mx < 50)) {
     return(list(ok = FALSE, max_abs = max(mx), message = sprintf(
@@ -273,7 +309,7 @@ omiq_scale_check <- function(df, channels, declared = "raw") {
 # channels get no suggestion. Without a blank: 1.4826 × MAD of the stained
 # values below the lowest density mode (rule "negative_mode", weaker = TRUE).
 omiq_cofactor_table <- function(df, channels, scaling, blank_file = NULL, file_col = NULL) {
-  ch <- channels[channels$role %in% c("h3", "phenotypic", "dna", "ph3"), , drop = FALSE]
+  ch <- channels[channels$role %in% OMIQ_MEASURED_ROLES, , drop = FALSE]
   blank_rows <- if (!is.null(blank_file) && !is.null(file_col)) df[[file_col]] == blank_file else rep(FALSE, nrow(df))
   rows <- lapply(seq_len(nrow(ch)), function(i) {
     col <- ch$column[i]; role <- ch$role[i]
@@ -311,7 +347,7 @@ omiq_cofactor_table <- function(df, channels, scaling, blank_file = NULL, file_c
 # reported. Without a Scaling CSV the values are kept as they are and the
 # cofactor rule is "unknown" (the caller warns).
 omiq_back_transform <- function(df, channels, scaling) {
-  chan <- channels$column[channels$role %in% c("h3", "phenotypic", "dna", "ph3")]
+  chan <- channels$column[channels$role %in% OMIQ_MEASURED_ROLES]
   missing <- character(0)
   for (col in chan) {
     sc <- omiq_scaling_row(col, scaling)
@@ -325,9 +361,9 @@ omiq_back_transform <- function(df, channels, scaling) {
 # ---- inspect ----------------------------------------------------------------
 # Everything the Import tab's preview needs, from the uploaded files.
 # scaling_path may be NULL only for a declared-scaled export.
-omiq_inspect <- function(raw_path, scaling_path, sheet_path, declared = "raw") {
+omiq_inspect <- function(raw_path, scaling_path, sheet_path, declared = "raw", roles = NULL) {
   df <- omiq_read_export(raw_path)
-  channels <- omiq_channels(df)
+  channels <- omiq_channels(df, roles)
   file_col <- channels$column[channels$role == "file"][1]
   row_col  <- channels$column[channels$role == "row"][1]
   if (is.na(file_col)) return(list(error = "No OmiqFileIndex column: the export must carry the source file per cell."))
@@ -353,7 +389,7 @@ omiq_inspect <- function(raw_path, scaling_path, sheet_path, declared = "raw") {
   sheet <- tryCatch(omiq_sample_sheet(sheet_path, files, export_cols = filter_cols), error = function(e) list(errors = paste("sample sheet could not be read:", e$message)))
   if (length(sheet$errors)) return(list(error = paste(sheet$errors, collapse = " | "), sheet_errors = sheet$errors, files = counts))
   cof <- if (!is.null(scaling)) omiq_cofactor_table(df, channels, scaling, blank_file = sheet$blank_file, file_col = file_col) else
-    lapply(which(channels$role %in% c("h3", "phenotypic", "dna", "ph3")), function(i) list(
+    lapply(which(channels$role %in% OMIQ_MEASURED_ROLES), function(i) list(
       column = channels$column[i], channel = channels$clean_name[i], epiflow_name = channels$epiflow_name[i], role = channels$role[i],
       omiq_cofactor = NA_real_, in_scaling_csv = FALSE, suggested_cofactor = NA_real_, suggestion_rule = NA_character_, weaker = FALSE,
       default_cofactor = NA_real_, default_rule = "unknown"))
@@ -362,6 +398,7 @@ omiq_inspect <- function(raw_path, scaling_path, sheet_path, declared = "raw") {
   list(
     n_rows = nrow(df), n_files = length(files), files = counts,
     channels = channels, filter_columns = safe_I(filter_cols), filter_levels = filter_levels,
+    normalizer_channel = safe_I(channels$epiflow_name[channels$role == "normalizer"]),   # N1
     row_column = row_col, file_column = file_col,
     scale_check = scale,
     sample_sheet = sheet$sheet, blank_file = sheet$blank_file, identity_source = sheet$identity_source,
@@ -392,9 +429,9 @@ omiq_sheet_template <- function(files) {
 
 # Shared loader for inspect and run: the export as RAW values (back-transformed
 # when declared scaled and a Scaling CSV exists), channels, scaling, flags.
-omiq_load_prepared <- function(raw_path, scaling_path, declared = "raw") {
+omiq_load_prepared <- function(raw_path, scaling_path, declared = "raw", roles = NULL) {
   df <- omiq_read_export(raw_path)
-  channels <- omiq_channels(df)
+  channels <- omiq_channels(df, roles)
   scaling <- if (!is.null(scaling_path) && file.exists(scaling_path) && file.size(scaling_path) > 0)
     tryCatch(omiq_scaling(scaling_path), error = function(e) NULL) else NULL
   back_transformed <- FALSE; not_bt <- character(0)
@@ -507,9 +544,10 @@ omiq_cell_cycle <- function(dna_g, sample, ph3 = NULL, group = NULL, opts = list
 # `progress(stage, pct, message)` is called at each step.
 omiq_run <- function(imp, params, progress = function(...) NULL) {
   progress("read", 5, "Reading the export")
-  prep <- omiq_load_prepared(imp$paths$raw, imp$paths$scaling, imp$declared_scale)
+  roles <- omiq_roles_for(params, imp)   # N1: the user's role changes (run body, else what inspect stored)
+  prep <- omiq_load_prepared(imp$paths$raw, imp$paths$scaling, imp$declared_scale, roles = roles)
   df <- prep$df; channels <- prep$channels
-  ins <- omiq_inspect(imp$paths$raw, imp$paths$scaling, imp$paths$sample_sheet, declared = imp$declared_scale)
+  ins <- omiq_inspect(imp$paths$raw, imp$paths$scaling, imp$paths$sample_sheet, declared = imp$declared_scale, roles = roles)
   if (!is.null(ins$error)) stop(ins$error)
   file_col <- ins$file_column; row_col <- ins$row_column
   sheet <- ins$sample_sheet
@@ -560,7 +598,7 @@ omiq_run <- function(imp, params, progress = function(...) NULL) {
   if (any(unknown) && prep$values_are_raw) stop("No cofactor for channel(s): ", paste(names(chosen)[unknown], collapse = ", "), " — set one in the cofactor panel.")
   # transform
   progress("transform", 35, "Applying asinh(x / cofactor) per channel")
-  chan <- channels[channels$role %in% c("h3", "phenotypic", "dna", "ph3"), , drop = FALSE]
+  chan <- channels[channels$role %in% OMIQ_MEASURED_ROLES, , drop = FALSE]
   wide <- cells
   for (i in seq_len(nrow(chan))) {
     nm <- chan$epiflow_name[i]; x <- df[[chan$column[i]]]
@@ -590,6 +628,10 @@ omiq_run <- function(imp, params, progress = function(...) NULL) {
   # long format
   progress("long", 80, "Writing the long format")
   h3 <- chan$epiflow_name[chan$role == "h3"]
+  # N1: the normalizer (total H3 / H4) is a per-cell column like a phenotypic
+  # marker, but it is named in the contract so the loader keeps it out of the
+  # marker lists. It never enters the H3PTM rows (only role "h3" is pivoted).
+  normalizer <- chan$epiflow_name[chan$role == "normalizer"]
   phenotype_only <- length(h3) == 0
   long <- if (phenotype_only) { wide$H3PTM <- "none"; wide$value <- NA_real_; wide } else
     tidyr::pivot_longer(wide, cols = dplyr::all_of(h3), names_to = "H3PTM", values_to = "value") %>% as.data.frame()
@@ -604,6 +646,8 @@ omiq_run <- function(imp, params, progress = function(...) NULL) {
     import_date = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
     instrument = params$instrument %||% NA_character_, panel = params$panel %||% NA_character_,
     sample_sheet = sheet, cell_cycle_gating = gating,
+    normalizer_channel = as.character(normalizer),
+    channel_roles = stats::setNames(chan$role, chan$epiflow_name),
     n_cells_source = nrow(wide), epiflow_mode = if (phenotype_only) "phenotype_only" else "standard")
   long <- .epiflow_stamp_contract(long, contract)
   attr(long, "source_scale") <- imp$declared_scale
@@ -612,7 +656,9 @@ omiq_run <- function(imp, params, progress = function(...) NULL) {
   cc_frac <- if (!is.null(gating)) wide %>% dplyr::count(omiq_file, cell_cycle) %>% dplyr::group_by(omiq_file) %>%
     dplyr::mutate(fraction = n / sum(n)) %>% dplyr::ungroup() %>% as.data.frame() else NULL
   summary <- list(n_cells = nrow(wide), n_rows = nrow(long), n_h3 = length(h3), h3_markers = h3,
-                  phenotypic_markers = chan$epiflow_name[chan$role == "phenotypic"], phenotype_only = phenotype_only,
+                  phenotypic_markers = safe_I(chan$epiflow_name[chan$role == "phenotypic"]), phenotype_only = phenotype_only,
+                  normalizer_channel = safe_I(normalizer),
+                  roles_changed = safe_I(sprintf("%s: %s -> %s", chan$epiflow_name, chan$role_auto, chan$role)[chan$role != chan$role_auto]),
                   blank_excluded = blank_file, per_sample = per_group, cell_cycle_fractions = cc_frac,
                   gating = gating, cofactors = chosen, cofactor_rule = rules, dna_cofactor = dna_cof, dna_gating_cofactor = dna_gating_cof,
                   identity_source = id_src, identity_levels = sort(unique(wide$identity)), extras = extras)
@@ -629,8 +675,11 @@ omiq_run <- function(imp, params, progress = function(...) NULL) {
 # cells for the scatter, and the overall phase fractions. Nothing here is a
 # reported statistic: it is the preview of what the run will stamp.
 omiq_cc_preview <- function(imp, params, n_points = 6000) {
-  prep <- omiq_load_prepared(imp$paths$raw, imp$paths$scaling, imp$declared_scale)
-  ins <- imp$inspect %||% omiq_inspect(imp$paths$raw, imp$paths$scaling, imp$paths$sample_sheet, declared = imp$declared_scale)
+  roles <- omiq_roles_for(params, imp)
+  prep <- omiq_load_prepared(imp$paths$raw, imp$paths$scaling, imp$declared_scale, roles = roles)
+  # the stored inspect is reused only when it was computed with the same roles
+  ins <- if (!is.null(imp$inspect) && identical(roles, imp$roles)) imp$inspect else
+    omiq_inspect(imp$paths$raw, imp$paths$scaling, imp$paths$sample_sheet, declared = imp$declared_scale, roles = roles)
   if (!is.null(ins$error)) stop(ins$error)
   df <- prep$df; ch <- prep$channels
   file_col <- ins$file_column
@@ -692,6 +741,8 @@ omiq_import_log <- function(contract, summary) {
   g <- contract$cell_cycle_gating
   cof <- data.frame(channel = names(contract$cofactors), cofactor = unlist(contract$cofactors),
                     rule = unlist(contract$cofactor_rule)[names(contract$cofactors)], stringsAsFactors = FALSE)
+  if (!is.null(contract$channel_roles)) cof$role <- unname(unlist(contract$channel_roles)[cof$channel])   # N1
+  norm <- as.character(contract$normalizer_channel)
   thr <- if (!is.null(g)) {
     g2 <- g$g2_threshold; g2r <- g$g2_rule
     g2_txt <- if (length(g2) > 1) paste(sprintf("%s: %.4f (%s)", names(g2), g2, g2r), collapse = "; ") else sprintf("%.4f (%s)", g2, g2r)
@@ -712,7 +763,10 @@ omiq_import_log <- function(contract, summary) {
     "- instrument: ", contract$instrument %||% "", "; panel: ", contract$panel %||% "", "\n",
     "- cells: ", summary$n_cells, " (", summary$n_rows, " long rows; ", summary$n_h3, " H3 marks: ", paste(summary$h3_markers, collapse = ", "), ")",
     if (!is.null(summary$blank_excluded)) paste0("; blank excluded: ", summary$blank_excluded) else "", "\n",
-    "- value scale: ", contract$value_scale, "; DNA cofactor ", contract$dna_cofactor, ", DNA gating cofactor ", contract$dna_gating_cofactor, "\n\n",
+    "- value scale: ", contract$value_scale, "; DNA cofactor ", contract$dna_cofactor, ", DNA gating cofactor ", contract$dna_gating_cofactor, "\n",
+    "- normalizer channel: ", if (length(norm)) paste0(paste(norm, collapse = ", "), " (a per-cell column, transformed with its own cofactor; not among the H3 marks or the phenotypic markers; no mark is normalized to it)") else "none", "\n",
+    if (length(summary$roles_changed)) paste0("- channel roles changed by hand: ", paste(summary$roles_changed, collapse = "; "), "\n") else "",
+    "\n",
     "## Sample sheet\n\n", md_table(contract$sample_sheet), "\n\n",
     "## Cofactors and rules\n\n", md_table(cof), "\n\n",
     "## Cell-cycle gating\n\n", thr, "\n\n",

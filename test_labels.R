@@ -35,18 +35,20 @@ check(has(f, "const simpleSig = ensureArray(data.significance || []);"), "render
 check(has("USER_GUIDE.md", "Welch t-test on replicate means"), "USER_GUIDE names the violin test")
 check(ver_of("violinPlot.js") >= "1.2.5", "violinPlot.js cache-busting bump (>= 1.2.5)")
 
-# ---- L4 + R20: volcano/forest name the LMM β in arcsinh units and the BH-adjusted p; no fold change anywhere ----
-cat("\n--- L4 + R20 volcano / forest labels ---\n")
-v <- "frontend/js/charts/volcanoPlot.js"; fo <- "frontend/js/charts/forestPlot.js"
-check(has(v, "neg_log10_p: -Math.log10(d[pField])") && has(v, "const pField = usesAdj ? 'p_adj' : 'p.value';"), "volcano y and rule use p_adj (BH) when present")
-check(has(v, "LMM β (difference vs reference, arcsinh units)") && has(fo, "LMM β (difference vs reference, arcsinh units)"), "volcano and forest x axes name β in arcsinh units")
-check(lacks(v, "'Effect size (β)'") && lacks(fo, "'Effect size (β)'") && lacks(v, "'-log₁₀(p-value)'") && lacks(v, "Significant: p<0.05"), "old 'Effect size (β)', '-log₁₀(p-value)' and 'Significant: p<0.05' labels are gone")
-check(has(v, "display cut, not a test"), "volcano subtitle calls |β| > 0.1 a display cut")
+# ---- L4 + R20 (forest), R50a: the Volcano tab is removed; no fold change anywhere ----
+cat("\n--- L4 + R20 forest labels; R50a no Volcano tab ---\n")
+fo <- "frontend/js/charts/forestPlot.js"
+check(has(fo, "LMM β (difference vs reference, arcsinh units)"), "forest x axis names β in arcsinh units")
+check(lacks(fo, "'Effect size (β)'"), "old 'Effect size (β)' label is gone")
 for (d in c("README.md", "USER_GUIDE.md", "frontend/js/app.js"))
   check(lacks(d, "fold-change") && lacks(d, "fold change") && lacks(d, "Log₂") && lacks(d, "log₂ fold"), sprintf("%s has no fold-change / log₂ wording", d))
-check(has("README.md", "−log₁₀ BH-adjusted p") && has("USER_GUIDE.md", "−log₁₀ BH-adjusted p"), "README and USER_GUIDE describe the volcano as β vs −log₁₀ BH-adjusted p")
-check(has("frontend/js/app.js", "The volcano plot shows β (arcsinh units) against −log₁₀ of the BH-adjusted p") && has("frontend/js/app.js", "the volcano against −log₁₀ of the BH-adjusted p"), "both Methods texts carry the volcano sentence")
-check(ver_of("volcanoPlot.js") >= "1.2.6" && ver_of("forestPlot.js") >= "1.2.8", "volcanoPlot / forestPlot cache-busting bumps")
+check(!file.exists("frontend/js/charts/volcanoPlot.js"), "R50a: volcanoPlot.js is deleted")
+low <- function(f) tolower(paste(lines_of(f), collapse = "\n"))
+for (d in c("frontend/index.html", "frontend/js/app.js", "frontend/js/charts/markerHeatmap.js", "frontend/js/charts/forestPlot.js", "README.md", "USER_GUIDE.md", "EpiFlow_D3_User_Guide.qmd", "EpiFlow_D3_Quick_Start.qmd"))
+  check(!grepl("volcano", low(d), fixed = TRUE), sprintf("R50a: %s does not mention a volcano (tab, chart, export, report, Methods, docs)", d))
+check(lacks("frontend/js/app.js", "|β| > 0.1") && lacks("frontend/js/charts/forestPlot.js", "> 0.1"), "R50a: the |β| > 0.1 display rule is gone")
+check(has("frontend/js/app.js", "The forest plot shows every marker's β with its 95% interval; the BH-adjusted p-values are in the Statistics table.") && has("frontend/js/app.js", "forest plots show β in arcsinh units with 95% intervals."), "R50a: both Methods texts describe the forest plot as the all-markers display")
+check(ver_of("forestPlot.js") >= "1.2.8", "forestPlot cache-busting bump")
 
 # ---- L5: overview summaries are labelled mean ± SD, not box-and-whisker ----
 cat("\n--- L5 overview mean ± SD labels ---\n")
@@ -313,6 +315,53 @@ check(has(im, "1.4826 × MAD of the blank's raw values") && has(im, "ln 2 midpoi
 check(has("USER_GUIDE.md", "### Preparing Your Data: the Import tab") && has("USER_GUIDE.md", "ln 2 midpoint") && has("README.md", "**Import tab**") && has("LOCAL_DEV.md", "EPIFLOW_OMIQ_FIXTURES"),
       "USER_GUIDE, README and LOCAL_DEV describe the Import tab and the fixture variable")
 check(ver_of("js/api.js") >= "1.3.0" && ver_of("js/app.js") >= "1.3.36", "api / app cache-busting bumps")
+
+# ---- N1: Staining QC (the normalizer channel) ----
+cat("\n--- N1 Staining QC labels ---\n")
+q <- "frontend/js/charts/stainingQC.js"
+check(has(q, "SCALE: 'arcsinh intensity'") && has(q, "return `${data.normalizer} (${this.SCALE}${Number.isFinite(c) && c > 0 ? `, cofactor ${c}` : ''})`;"),
+      "panel A x axis names the quantity and its scale: '<normalizer> (arcsinh intensity, cofactor <c>)'")
+check(has(q, "return `${sample}, grouped by ${groupingLabel(data.comparison_var)}`;") && has(q, "'Sample (source file)'", 2) && has(q, "'Sample (replicate)'", 2),
+      "panel A y axis names what a row is (sample = source file or replicate) and the comparison variable")
+check(has(q, "Density of all ${Number(data.n_cells).toLocaleString()} cells in the current selection, one ridge per ${unit}; ${this.SUBTITLE_TAIL}") &&
+      has(q, "SUBTITLE_TAIL: 'each ridge scaled to its own maximum; tick = median.'") &&
+      has(q, "X_RANGE_NOTE: 'x axis limited to the 0.5th–99.5th percentile of all cells; n, median and MAD use all cells. Marks are not normalized to this channel.'"),
+      "subtitle: all cells, what a ridge is, its scaling, the median tick, the percentile x range, and that no mark is normalized")
+check(has(q, "`Reference group: ${data.reference} (set in the sidebar).`") && has(q, "`Reference group: ${data.reference} (Auto: the first level alphabetically; choose the reference group in the sidebar).`") && has(q, ".text(this.referenceText(data));"),
+      "the plot states which group is the reference and whether it came from the sidebar or from Auto")
+check(has(q, "PANEL_B_TITLE: 'Sample medians by group'") && has(q, "medianAxisLabel(data) { return `Sample median of ${this.xLabel(data)}`; }") && has(q, ".text(this.medianAxisLabel(data));") &&
+      has(q, ".text(`${groupingLabel(data.comparison_var)} (reference first)`);") && has(q, "REF_LINE_LABEL: 'reference-group median'") && has(q, "dashed line = ${this.REF_LINE_LABEL}"),
+      "panel B: title, y axis 'Sample median of <normalizer> (arcsinh intensity, cofactor <c>)', x axis names the comparison variable, the reference line is named")
+check(has(q, ".text(groupingLabel(data.comparison_var));") && has(q, ".text('median of the sample');") && has(q, ".text('sample median (lower panel)');") && has(q, ".text(this.REF_LINE_LABEL);") &&
+      has(q, "FLAG_LEGEND: 'differs from the other samples of its group (house rule)'"),
+      "legend: comparison variable, median tick, dot, flagged marker (worded neutrally, house rule), reference line")
+check(has(q, "{ key: 'median', head: `Median (${this.SCALE})` }") && has(q, "{ key: 'mad', head: `MAD (${this.SCALE}; ${this.MAD_NOTE})` }") && has(q, "MAD_NOTE: '1.4826 × median absolute deviation'") && has(q, "{ key: 'n_cells', head: 'n cells' }") &&
+      has(q, "{ key: 'diff_from_reference', head: `Difference from the reference-group median (${this.UNITS})` }") && has(q, "UNITS: 'arcsinh units'"),
+      "table headers: n cells, Median, MAD (with its definition), Difference from the reference-group median (arcsinh units)")
+check(has(q, "FLAG_MEDIAN: 'median differs from the other samples of its group'") && has(q, "FLAG_MAD: 'spread (MAD) differs from the other samples of its group'") && has(q, "house rule)` }", 2) && has(q, "NA_ONE_SAMPLE: 'n/a'") &&
+      has(q, "Flags are house rules, not tests:") && has(q, "A difference between groups is reported (difference from the reference-group median) and never flagged: it can be biology."),
+      "flags: neutral wording, labelled house rules, n/a for a one-sample group, and the between-group statement")
+check(lacks(q, "outlier") && lacks(q, "bad sample") && lacks(q, "failed") && lacks(q, "abnormal"), "no judgemental flag wording (outlier / bad / failed / abnormal)")
+check(has(q, "`${data.normalizer}_median_arcsinh`") && has(q, "`${data.normalizer}_mad_arcsinh_1.4826xMAD`") && has(q, "'diff_from_reference_group_median_arcsinh_units'") && has(q, "'median_flag_house_rule', 'mad_flag_house_rule', 'reference_group', 'reference_source'"),
+      "CSV column names carry the quantity, the scale, the house-rule label and the reference")
+check(lacks(q, "p-value") && lacks(q, "p_value") && lacks(q, "p.value") && has(q, "Descriptive: no test is run."), "the view shows no p-value and says it is descriptive")
+h <- lines_of("api/R/helpers.R"); i0 <- grep("^compute_staining_qc <- function", h); i1 <- i0 + which(h[i0:length(h)] == "}")[1] - 1
+body <- h[i0:i1]
+check(length(i0) == 1 && !any(grepl("sample\\(|sample\\.int|slice_sample|sample_n", body)) && any(grepl("stats::median(d$value[sel_of(i)])", body, fixed = TRUE)) && any(grepl("stats::mad(d$value[sel_of(i)])", body, fixed = TRUE)),
+      "compute_staining_qc draws no subsample: n, median and MAD on every cell of the row")
+check(has("api/R/helpers.R", "STAINING_QC_MAD_RATIO <- 1.3") && has("api/R/helpers.R", "STAINING_QC_MEDIAN_DIFF <- 0.2") && has("api/R/helpers.R", "stats::quantile(d$value, c(0.005, 0.995))") &&
+      has("DECISIONS.md", "house rules") && has("DECISIONS.md", "1.3 × the median MAD of its own group"),
+      "the two thresholds are named constants, the x range is the 0.5th-99.5th percentile, and DECISIONS.md records the house rules")
+ix <- "frontend/index.html"
+check(has(ix, '<button class="tab-btn" data-tab="stainingqc" style="display:none;">') && has(ix, 'id="panel-stainingqc"') && has(ix, "no mark is normalized to it") && has(ix, "MAD (1.4826 × median absolute deviation)") &&
+      has(ix, "house rules") && has(ix, "never flagged"),
+      "index.html: the Staining QC tab (hidden without a normalizer) and its help text, including the flag rules")
+check(has("frontend/js/import.js", "normalizer: 'normalizer (total H3 / H4)'") && has("frontend/js/import.js", "kept out of every marker list"), "Import tab: the role list names the normalizer and what it means")
+a <- "frontend/js/app.js"
+check(has(a, "row('Normalizer channel', ") && has(a, "· normalizer: ${this._escHtml(ensureArray(dc.normalizer_channel).join(', ')) || 'none'}"), "sidebar line and report name the normalizer, or 'none'")
+check(has(a, "`<option value=\"${this._escHtml(n)}\">${this._escHtml(n)}</option>`") && has(a, "const row = (k, v) => `<tr><td><strong>${k}</strong></td><td>${esc(v)}</td></tr>`;") && lacks(a, "`<option value=\"${n}\">${n}</option>`"),
+      "the normalizer name is escaped wherever app.js writes it into HTML (option tags, sidebar line, report row)")
+check(ver_of("stainingQC.js") >= "1.0.0" && ver_of("import.js") >= "1.2.4" && ver_of("app.js") >= "1.3.38" && ver_of("api.js") >= "1.3.3", "cache-busting: stainingQC.js present, import.js / app.js / api.js bumped")
 
 cat(sprintf("\n%s: %d failure(s)\n", if (failures == 0) "ALL PASS" else "FAILURES", failures))
 quit(status = if (failures == 0) 0 else 1)

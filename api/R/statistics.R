@@ -70,6 +70,11 @@ suppressPackageStartupMessages({
   list(flag = flag, note = note)
 }
 
+# R48: the minimum number of replicates per compared group. The value lives in
+# helpers.R (EPIFLOW_MIN_REPLICATES, with the guard every endpoint uses); the
+# fallback only serves scripts that source this file alone.
+.lmm_min_reps <- function() get0("EPIFLOW_MIN_REPLICATES", ifnotfound = 2L)
+
 # R18: stratifying by the comparison variable puts one group in every stratum,
 # so nothing can be compared. The endpoints call this first and return the
 # message as the error itself (not "could not be fit: ..."); NULL = fine.
@@ -146,6 +151,14 @@ fit_stratified_lmm <- function(data, marker, stratify_by = NULL,
     if (dplyr::n_distinct(model_df$comparison_group) < 2)
       return(.lmm_empty(sprintf("subset '%s': only one %s level ('%s') in this stratum", subset_label,
                                 comparison_var, as.character(model_df$comparison_group[1]))))
+    # R48: within this subset too, every compared group needs >= 2 replicates
+    # (a stratum can hold one replicate of a group although the dataset has more).
+    if (!use_cells_as_replicates) {
+      reps <- tapply(model_df$sample_id, as.character(model_df$comparison_group), function(v) length(unique(v)))
+      if (any(reps < .lmm_min_reps()))
+        return(.lmm_empty(sprintf("subset '%s': fewer than %d replicates in group(s) %s", subset_label, .lmm_min_reps(),
+                                  paste(sprintf("%s (%d)", names(reps)[reps < .lmm_min_reps()], as.integer(reps[reps < .lmm_min_reps()])), collapse = ", "))))
+    }
 
     if (use_cells_as_replicates) {
       m <- try(stats::lm(value ~ comparison_group, data = model_df), silent = TRUE)
@@ -361,6 +374,9 @@ lmm_pairwise <- function(data, marker, stratify_by = NULL,
   fit_one <- function(df, subset_label) {
     df <- droplevels(df)
     if (nrow(df) < 100 || dplyr::n_distinct(df$comparison_group) < 2) return(NULL)
+    # R48: no contrast in a subset where a compared group has fewer than 2 replicates.
+    if (!use_cells_as_replicates &&
+        any(tapply(df$sample_id, as.character(df$comparison_group), function(v) length(unique(v))) < .lmm_min_reps())) return(NULL)
     # Effective reference: requested level if present in this subset, else first
     eff_ref <- if (ref_level %in% levels(df$comparison_group)) ref_level
                else levels(df$comparison_group)[1]
@@ -1187,9 +1203,25 @@ compute_signatures_diagnostic <- function(data, target_var = "genotype",
   }, error = function(e) list(error = e$message))
 
   # ---- 5. Signature consistency: per-identity LMM test ----
+  # R48: each per-identity model needs >= 2 replicates in every compared group
+  # (the guard every replicate-level test uses). When the whole selection fails
+  # it, no model is fit and the note carries the message; an identity that
+  # fails it on its own is skipped and listed.
   consistency <- NULL
-  if ("identity" %in% names(wide_df) && "replicate" %in% names(wide_df)) {
+  consistency_note <- NULL
+  consistency_skipped <- character(0)
+  guard_fn <- get0(".replicate_guard", mode = "function")
+  guard_all <- if (!is.null(guard_fn) && "replicate" %in% names(wide_df)) guard_fn(wide_df, target_var) else NULL
+  if (!is.null(guard_all)) {
+    consistency <- list(); consistency_note <- guard_all$error
+  } else if ("identity" %in% names(wide_df) && "replicate" %in% names(wide_df)) {
     identities <- sort(unique(wide_df$identity))
+    if (!is.null(guard_fn)) {
+      ok_id <- vapply(identities, function(id) is.null(guard_fn(wide_df[wide_df$identity == id, , drop = FALSE], target_var)), logical(1))
+      consistency_skipped <- as.character(identities[!ok_id]); identities <- identities[ok_id]
+      if (length(consistency_skipped)) consistency_note <- paste0(
+        "Not tested (fewer than 2 replicates in a compared group within the identity): ", paste(consistency_skipped, collapse = ", "), ".")
+    }
     consistency <- lapply(marker_cols, function(mk) {
       lapply(identities, function(id) {
         sub <- wide_df %>% dplyr::filter(identity == id)
@@ -1272,6 +1304,8 @@ compute_signatures_diagnostic <- function(data, target_var = "genotype",
     permanova = permanova_result,
     lda_diagnostic = lda_result,
     consistency = consistency,
+    consistency_note = consistency_note,
+    consistency_needs_replicates = !is.null(guard_all),
     kmeans = kmeans_result,
     target_var = target_var,
     groups = safe_I(as.character(groups)),

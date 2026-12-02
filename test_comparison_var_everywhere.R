@@ -149,7 +149,7 @@ check(has("frontend/js/app.js", "const params = { marker, comparison_var: DataMa
       "frontend sends comparison_var, colours by it and names it in the table header")
 
 # ================================================================== Statistics / Forest / Diagnostic
-cat("\n--- Statistics: LMM, all-markers (Forest / Volcano source) and marker-detail take comparison_var and echo it ---\n")
+cat("\n--- Statistics: LMM, all-markers (Forest source) and marker-detail take comparison_var and echo it ---\n")
 st1 <- post(paste0("/api/stats/lmm/", sid), list(marker = h3[1], comparison_var = "condition"))
 check(is.null(st1$error) && identical(chr(st1$comparison_var), "condition") && setequal(unique(chr(lapply(st1$results, `[[`, "comparison_var"))), "condition"),
       "lmm: fitted on condition; comparison_var echoed on the payload and every row")
@@ -158,7 +158,7 @@ check(setequal(unique(c(chr(lapply(st1$results, `[[`, "ref_level")), chr(lapply(
 am1 <- post(paste0("/api/stats/all-markers/", sid), list(comparison_var = "condition"))
 check(is.null(am1$error) && identical(chr(am1$comparison_var), "condition") && length(am1$results) >= length(h3) &&
       setequal(unique(c(chr(lapply(am1$results, `[[`, "ref_level")), chr(lapply(am1$results, `[[`, "contrast_level")))), COND),
-      "all-markers: every marker contrasted treated vs ctrl, comparison_var echoed (Forest and Volcano draw this payload)")
+      "all-markers: every marker contrasted treated vs ctrl, comparison_var echoed (the Forest plot draws this payload)")
 am2 <- post(paste0("/api/stats/all-markers/", sid), list())
 check(identical(chr(am2$comparison_var), "genotype"), "all-markers with no key: the genotype column, echoed")
 am3 <- post(paste0("/api/stats/all-markers/", sid), list(comparison_var = "condition", stratify_by = "condition"))

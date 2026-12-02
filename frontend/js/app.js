@@ -163,6 +163,7 @@ const App = {
     document.getElementById('tab-nav').classList.remove('hidden');
 
     this.applyPhenotypeOnlyMode(meta.phenotype_only === true);
+    this.setupStainingQC(meta);   // N1: the tab exists only when the file names a normalizer
     this.switchTab('overview');
     this.loadCurrentTab();
   },
@@ -199,7 +200,7 @@ const App = {
       ? [...new Set(Object.values(dc.cofactor_rule))].join(', ') : (dc.cofactor_rule || '—');
     const thinned = dc.n_cells_kept && dc.n_cells_source && Number(dc.n_cells_kept) < Number(dc.n_cells_source)
       ? ` · thinned ${Number(dc.n_cells_source).toLocaleString()} → ${Number(dc.n_cells_kept).toLocaleString()} cells (seed ${dc.ingest_seed})` : '';
-    return `<div style="margin-top:6px;font-size:10px;color:#475569;"><span class="stat-label">Scale:</span> ${dc.value_scale || '—'} · cofactor rule: ${rule} · source: ${dc.source || '—'}${dc.importer_version ? ` · importer ${dc.importer_version}` : ''}${thinned}</div>`;
+    return `<div style="margin-top:6px;font-size:10px;color:#475569;"><span class="stat-label">Scale:</span> ${dc.value_scale || '—'} · cofactor rule: ${rule} · source: ${dc.source || '—'} · normalizer: ${this._escHtml(ensureArray(dc.normalizer_channel).join(', ')) || 'none'}${dc.importer_version ? ` · importer ${dc.importer_version}` : ''}${thinned}</div>`;
   },
 
   populateFilters(meta) {
@@ -346,7 +347,7 @@ const App = {
         this.syncStratifyOptions();   // R18
         this.markStatsStale();        // results were computed with the old comparison variable
         // R33/R34: view tabs follow the comparison variable; run-button tabs re-run on demand.
-        if (['overview', 'ridge', 'violin', 'heatmap'].includes(this.currentTab)) this.loadCurrentTab();
+        if (['overview', 'stainingqc', 'ridge', 'violin', 'heatmap'].includes(this.currentTab)) this.loadCurrentTab();
       });
     }
     // Clear quadrant gate filter
@@ -604,6 +605,7 @@ const App = {
     try {
       switch (this.currentTab) {
         case 'overview':    await this.loadOverview(); break;
+        case 'stainingqc':  await this.loadStainingQC(); break;   // N1
         case 'ridge':       await this.loadRidge(); break;
         case 'violin':      await this.loadViolin(); break;
         case 'heatmap':     await this.loadHeatmap(); break;
@@ -616,7 +618,6 @@ const App = {
         case 'clustering':  break;
         case 'statistics':  break;
         case 'import':      break;   // F4: the Import tab manages itself (import.js)
-        case 'volcano':     this.loadVolcano(); break;
         case 'forest':      this.loadForest(); break;
         case 'ml':          break;
       }
@@ -624,6 +625,47 @@ const App = {
       console.error('Tab load error:', err);
     } finally {
       this.hideLoading();
+    }
+  },
+
+  // ===== N1: STAINING QC (the normalizer channel) =====
+
+  // A channel name comes from the uploaded file: escape it before it goes into HTML.
+  _escHtml(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;'); },
+
+  // Show the tab and fill its selector when the loaded file names a normalizer
+  // (total H3 / H4, stamped by the Import tab); hide it otherwise.
+  setupStainingQC(meta) {
+    const norm = ensureArray(meta.normalizer_channel).map(String);
+    const btn = document.querySelector('.tab-btn[data-tab="stainingqc"]');
+    if (btn) btn.style.display = norm.length ? '' : 'none';
+    const sel = document.getElementById('stainingqc-normalizer');
+    if (sel) {
+      sel.innerHTML = norm.map(n => `<option value="${this._escHtml(n)}">${this._escHtml(n)}</option>`).join('');
+      if (!sel.dataset.bound) { sel.dataset.bound = '1'; sel.addEventListener('change', () => { if (this.currentTab === 'stainingqc') this.loadStainingQC(); }); }
+    }
+    const csv = document.getElementById('stainingqc-export-csv');
+    if (csv && !csv.dataset.bound) {
+      csv.dataset.bound = '1';
+      csv.addEventListener('click', () => { if (this._stainingQC) this._downloadCSV(StainingQC.toCSV(this._stainingQC), `epiflow-staining-qc-${this._stainingQC.normalizer}.csv`); });
+    }
+    this._stainingQC = null;
+  },
+
+  async loadStainingQC() {
+    const sel = document.getElementById('stainingqc-normalizer');
+    this.hideInlineMessage('stainingqc-message');
+    try {
+      const data = await EpiFlowAPI.getStainingQC({ comparison_var: DataManager.getComparisonVar(), ref_level: this.getRefLevel(), normalizer: sel && sel.value ? sel.value : undefined });
+      if (data.error) throw new Error(data.error);
+      this._stainingQC = data;
+      StainingQC.render('stainingqc-chart', data);
+      StainingQC.renderTable('stainingqc-table', data);
+    } catch (err) {
+      this._stainingQC = null;
+      document.getElementById('stainingqc-chart').innerHTML = '';
+      document.getElementById('stainingqc-table').innerHTML = '';
+      this.showInlineMessage('stainingqc-message', err.message, 'error');
     }
   },
 
@@ -827,10 +869,6 @@ const App = {
     Heatmap.render('heatmap-chart', data, { groupBy });
   },
 
-  loadVolcano() {
-    if (this.allMarkersResults) VolcanoPlot.render('volcano-chart', this.allMarkersResults);
-  },
-
   loadForest() {
     if (this.allMarkersResults) {
       const filterMarker = document.getElementById('forest-marker-filter').value;
@@ -878,9 +916,6 @@ const App = {
         selectedMarkers: selectedMarkers,
         stratifyLabel: stratify === 'None' ? '' : stratify
       });
-
-      // Also update volcano
-      VolcanoPlot.render('volcano-chart', results);
     } catch (err) {
       this.showInlineMessage('forest-message', err.message, 'error');
     } finally { this.hideLoading(); }
@@ -1043,6 +1078,8 @@ const App = {
     ['stats-stratify', 'filter-ref-level', 'cells-as-replicates'].forEach(id => {
       document.getElementById(id)?.addEventListener('change', () => this.markStatsStale());
     });
+    // N1: the Staining QC view orders its groups from the reference group and measures differences from it.
+    document.getElementById('filter-ref-level')?.addEventListener('change', () => { if (this.currentTab === 'stainingqc') this.loadStainingQC(); });
     document.getElementById('marker-detail-btn').addEventListener('click', () => this.loadMarkerDetail());
 
     // Marker heatmap metric toggle (EMD/IQR ↔ KS D-stat)
@@ -1733,6 +1770,7 @@ const App = {
 
   async runLMM() {
     this.showLoading('Fitting linear mixed model...');
+    this.hideInlineMessage('stats-message');
     try {
       const marker = document.getElementById('stats-marker').value;
       const stratify = document.getElementById('stats-stratify').value;
@@ -1745,9 +1783,19 @@ const App = {
         ref_level: refLevel,
         use_cells_as_replicates: this.getCellsAsReplicates()
       });
+      // R48: a refused model (fewer than 2 replicates per group, or any other reason) is a message, never an empty table.
+      if (data.error) { this.showStatsRefusal(data.error); return; }
       this.renderStatsTable(ensureArray(data.results));
-    } catch (err) { alert('LMM error: ' + err.message); }
+    } catch (err) { this.showStatsRefusal(err.message); }   // the API client throws on an error payload: same message, in the page
     finally { this.hideLoading(); }
+  },
+
+  // R48: the Statistics table when the server reports no test. The previous
+  // table is removed so no earlier p-value stays on screen under the message.
+  showStatsRefusal(message) {
+    const esc = this._escHtml(message);
+    document.getElementById('stats-results').innerHTML = `<p class="replicate-note" style="padding:10px 12px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${esc}</p>`;
+    this.showInlineMessage('stats-message', esc, 'error');
   },
 
   async runAllMarkers() {
@@ -1768,14 +1816,13 @@ const App = {
       });
 
       if (data.error) {
-        this.showInlineMessage('stats-message', data.error, 'error');
+        this.showStatsRefusal(data.error);   // R48: also clears a table from an earlier run
         return;
       }
 
       const results = ensureArray(data.results);
       this.allMarkersResults = results;
       this.renderStatsTable(results);
-      VolcanoPlot.render('volcano-chart', results);
       ForestPlot.render('forest-chart', results);
 
       // Render distribution-metric heatmap (EMD/IQR by default, KS toggle).
@@ -1880,7 +1927,7 @@ const App = {
       });
       html += `</tbody></table>${this.lmmFlagFooter(pw)}`;
     } else if (data.pairwise_note) {
-      html += `<p style="font-size:11px;color:#92400e;">${data.pairwise_note}</p>`;
+      html += `<p class="replicate-note" style="font-size:11px;color:#92400e;">${this._escHtml(data.pairwise_note)}</p>`;
     }
 
     // ---- Replicate-level EMD test ----
@@ -1925,7 +1972,9 @@ const App = {
       CellCyclePlot.render('cellcycle-chart', data);
       if (data.chi_square) {
         const cs = data.chi_square;
-        const sig = Number(cs.p_value) < 0.05;
+        // R48: with fewer than 2 replicates in a group the server sends no p-value; the cell says so.
+        const hasP = cs.p_value !== null && cs.p_value !== undefined && Number.isFinite(Number(cs.p_value));
+        const sig = hasP && Number(cs.p_value) < 0.05;
         const cramersV = cs.cramers_v ? Number(cs.cramers_v).toFixed(3) : 'N/A';
         const testNote = cs.test_note || '';
         // Cramér's V is the meaningful effect size with large N
@@ -1939,17 +1988,18 @@ const App = {
               <td>Chi-square</td>
               <td>${Number(cs.statistic).toFixed(2)}</td>
               <td>${cs.df}</td>
-              <td class="${sig ? 'sig' : 'ns'}">${fmtP(cs.p_value)}</td>
+              <td class="${sig ? 'sig' : 'ns'}">${hasP ? fmtP(cs.p_value) : 'not reported (fewer than 2 replicates per group)'}</td>
               <td>Cramér's V = ${cramersV} <span style="font-size:9px;color:#94a3b8;">(${effectInterpretation})</span></td>
               <td style="font-size:11px;">
-                ${Number(cs.cramers_v) < 0.1 
+                ${!hasP ? 'Description only: no test is reported for this file.' : Number(cs.cramers_v) < 0.1 
                   ? '<span style="color:#16a34a;">✓ Negligible effect size — differences are statistically but not biologically meaningful with this N</span>'
                   : sig ? '<span style="color:#dc2626;">⚠ Significant — interpret H3-PTM changes with caution</span>'
                   : '<span style="color:#16a34a;">✓ No significant composition difference</span>'}
               </td>
             </tr>
           </table>
-          ${testNote ? `<p style="font-size:10px;color:#64748b;margin:4px 0 0;"><i class="fas fa-info-circle"></i> ${testNote}</p>` : ''}`;
+          ${testNote ? `<p style="font-size:10px;color:#64748b;margin:4px 0 0;"><i class="fas fa-info-circle"></i> ${testNote}</p>` : ''}
+          ${data.replicate_note ? `<p class="replicate-note" style="margin:6px 0 0;padding:8px 10px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${this._escHtml(data.replicate_note)}</p>` : ''}`;
         this.addCSVExportButton('cellcycle-stats', 'epiflow-cellcycle-stats.csv');
       }
 
@@ -1988,9 +2038,11 @@ const App = {
     try {
       const compVar = DataManager.getComparisonVar();
       const results = [];
+      let noTestReason = '';   // R48
 
       for (const phase of phases) {
         const data = await EpiFlowAPI.getCellCycleMarkers({ phase, comparison_var: compVar });
+        if (data.stats_note) noTestReason = data.stats_note;
         if (!data.error) {
           const stats = ensureArray(data.stats);
           stats.forEach(s => {
@@ -2007,8 +2059,9 @@ const App = {
       }
 
       if (!results.length) {
-        document.getElementById('cellcycle-phase-stats').innerHTML =
-          '<p style="color:#94a3b8;padding:12px;">No statistical results available</p>';
+        document.getElementById('cellcycle-phase-stats').innerHTML = noTestReason
+          ? `<p class="replicate-note" style="padding:10px 12px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${this._escHtml(noTestReason)}</p>`
+          : '<p style="color:#94a3b8;padding:12px;">No statistical results available</p>';
         return;
       }
 
@@ -2155,6 +2208,9 @@ const App = {
         });
         html += '</tbody></table>';
         document.getElementById('cellcycle-phase-stats').innerHTML = html;
+      } else {
+        // R48: no test (fewer than 2 replicates per group, or nothing estimable): the reason replaces the table.
+        document.getElementById('cellcycle-phase-stats').innerHTML = `<p class="replicate-note" style="padding:10px 12px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${this._escHtml(data.stats_note || 'No marker test could be computed for this selection.')}</p>`;
       }
 
       // Render mini-violins of marker distributions per condition
@@ -2824,7 +2880,11 @@ const App = {
           : '';
         html += `<p style="font-size:10px;color:#94a3b8;margin-top:4px;">${refNote}LMM: marker ~ ${targetVar} + (1|replicate). Significant at BH-adjusted p<0.05. · = not significant. - = insufficient data.</p>`;
 
+        if (data.consistency_note) html += `<p class="replicate-note" style="font-size:11px;color:#92400e;margin-top:4px;">${this._escHtml(data.consistency_note)}</p>`;
         document.getElementById('diag-consistency').innerHTML = html;
+      } else if (data.consistency_note) {
+        // R48: no per-identity model (fewer than 2 replicates per group): the reason, not an empty section.
+        document.getElementById('diag-consistency').innerHTML = `<h4 style="margin:12px 0 4px;"><i class="fas fa-check-double"></i> Signature Consistency Across Identities</h4><p class="replicate-note" style="padding:10px 12px;background:#fffbeb;border-left:3px solid #f59e0b;border-radius:4px;font-size:12px;color:#92400e;">${this._escHtml(data.consistency_note)}</p>`;
       }
 
       // 4. Stratified signatures heatmap — check degenerate case FIRST
@@ -4083,6 +4143,7 @@ const App = {
     bindExportPair('ridge-export-svg', 'ridge-export-png', 'ridge-chart', 'epiflow-ridge');
     bindExportPair('violin-export-svg', 'violin-export-png', 'violin-chart', 'epiflow-violin');
     bindExportPair('heatmap-export-svg', 'heatmap-export-png', 'heatmap-chart', 'epiflow-heatmap');
+    bindExportPair('stainingqc-export-svg', 'stainingqc-export-png', 'stainingqc-chart', 'epiflow-staining-qc');   // N1
     bindExportPair('pca-export-svg', 'pca-export-png', 'pca-chart-main', 'epiflow-pca');
     // UMAP exports target whichever view is showing: when "split by genotype"
     // is on, export every panel as a single side-by-side comparison figure.
@@ -4097,7 +4158,6 @@ const App = {
     if (umapPngBtn) umapPngBtn.addEventListener('click',
       () => ExportUtils.downloadCombinedPNG(umapExportTarget(), 'epiflow-umap'));
     bindExportPair('cluster-export-svg', 'cluster-export-png', 'cluster-scatter-chart', 'epiflow-clustering');
-    bindExportPair('volcano-export-svg', 'volcano-export-png', 'volcano-chart', 'epiflow-volcano');
     bindExportPair('forest-export-svg', 'forest-export-png', 'forest-chart', 'epiflow-forest');
     bindExportPair('marker-heatmap-export-svg', 'marker-heatmap-export-png', 'marker-heatmap-chart', 'epiflow-marker-heatmap');
     bindExportPair('cellcycle-export-svg', 'cellcycle-export-png', 'cellcycle-chart', 'epiflow-cellcycle');
@@ -4283,7 +4343,7 @@ const App = {
     let html = `<div class="report-section"><h2>Import provenance</h2><table class="meta-table">` +
       row('Value scale', dc.value_scale) + row('Source', `${dc.source || '—'}${dc.source_scale ? ` (${dc.source_scale} export)` : ''}${dc.omiq_workflow_id ? ` · OmiQ workflow ${dc.omiq_workflow_id}` : ''}`) +
       row('Importer', `EpiFlow D3 ${dc.importer_version || '—'} · ${dc.import_date || '—'}`) + row('Instrument / panel', `${dc.instrument || '—'} / ${dc.panel || '—'}`) +
-      row('Cofactors (rule)', cof) + row('DNA cofactor / gating cofactor', `${dc.dna_cofactor ?? '—'} / ${dc.dna_gating_cofactor ?? '—'}`) +
+      row('Cofactors (rule)', cof) + row('Normalizer channel', ensureArray(dc.normalizer_channel).length ? `${ensureArray(dc.normalizer_channel).join(', ')} (a per-cell column with its own cofactor; not among the marks or the phenotypic markers; no mark is normalized to it)` : 'none') + row('DNA cofactor / gating cofactor', `${dc.dna_cofactor ?? '—'} / ${dc.dna_gating_cofactor ?? '—'}`) +
       row('Cells', `${dc.n_cells_source ?? '—'} in the file${dc.n_cells_kept && dc.n_cells_source && Number(dc.n_cells_kept) < Number(dc.n_cells_source) ? `, thinned to ${dc.n_cells_kept} at upload (seed ${dc.ingest_seed})` : ''}`);
     if (g) {
       const g2 = Array.isArray(g.g2_threshold) ? g.g2_threshold.map((v, i) => `${Number(v).toFixed(3)} (${ensureArray(g.g2_rule)[i] || ''})`).join('; ') : `${Number(g.g2_threshold).toFixed(3)} (${g.g2_rule})`;
@@ -4341,7 +4401,7 @@ const App = {
       ], stats: ['overview-table'] },
       { id: 'panel-ridge', title: 'Ridge Plots', charts: ['ridge-chart'] },
       { id: 'panel-violin', title: 'Violin Plots', charts: ['violin-chart'], stats: ['violin-stats'] },
-      { id: 'panel-statistics', title: 'Statistical Analysis (LMM)', charts: ['forest-chart', 'volcano-chart', 'marker-heatmap-chart'], stats: ['stats-results', 'stats-caution-notes'] },
+      { id: 'panel-statistics', title: 'Statistical Analysis (LMM)', charts: ['forest-chart', 'marker-heatmap-chart'], stats: ['stats-results', 'stats-caution-notes'] },
       { id: 'panel-cellcycle', title: 'Cell Cycle', charts: ['cellcycle-chart'], stats: ['cellcycle-stats'] },
       { id: 'panel-correlation', title: 'Correlation', charts: ['correlation-chart', 'corr-diff-chart', 'corr-rep-chart'], stats: ['corr-diff-table'] },
       { id: 'panel-positivity', title: 'Positivity Analysis', charts: ['positivity-chart'], stats: ['positivity-stats'] },
@@ -4417,7 +4477,7 @@ const App = {
       <div class="report-section methods">
         <h2>Methods</h2>
         <p>Spectral flow cytometry data were analyzed using EpiFlow D3 (Serrano Lab, Center for Regenerative Medicine (CReM), Boston University). Multiparametric histone H3 post-translational modification (PTM) profiles were measured per cell and analyzed at the biological replicate level.</p>
-        <p><strong>Statistical framework:</strong> All marker intensities enter EpiFlow arcsinh-transformed (OMIQ export) and every statistic below is computed on that scale. Overview marker summaries are box plots (Q1–Q3; whiskers 5th–95th percentile; dot = mean) per marker and level of the chosen split variable, each with its n cells and n replicates. Violin plots are drawn as small multiples, one panel per marker with a shared group order, on the imported arcsinh scale or standardized per marker (median / MAD); the replicate-means Welch t runs per panel and BH correction is applied within each panel, not across panels. Linear mixed models (LMM; <code>value ~ group + (1|replicate)</code>) were used to test per-marker differences while accounting for cell-level nesting within biological replicates. An omnibus F-test assessed the overall effect of group, and all pairwise contrasts were estimated from the model with Satterthwaite degrees of freedom (emmeans), each reported with a 95% t interval on its own df. Rows whose Satterthwaite df exceed the replicate-level design df (samples − groups) are flagged: there the replicate variance is small relative to cell variance (low ICC), so the model draws precision from cells and the row should be interpreted with caution. Distribution shifts were additionally quantified by the 1D Earth Mover's Distance (Wasserstein-1, normalized to the pooled inter-quartile range; Orlova et al., PLOS ONE 2016); for replicate-level inference, per-replicate signed EMD relative to the reference group was compared by a Wilcoxon rank-sum test (two groups) or a Kruskal-Wallis test with pairwise Wilcoxon post-hoc tests (three or more groups). P-values were corrected for multiple comparisons using the Benjamini-Hochberg (BH) procedure. Effect sizes are reported as d = LMM β / cell-level pooled SD (arcsinh units) alongside p-values; no confidence interval is given for d — the interval shown on the forest plot is on β. The volcano plot shows β (arcsinh units) against −log₁₀ of the BH-adjusted p; its |β| > 0.1 line is a display cut for labelling, not a test. Cell-level tests (KS, Wilcoxon, Fisher's exact, chi-square) are provided as exploratory metrics and should not be used for inferential claims given pseudoreplication. Quadrant-gate frequencies were compared between groups by Welch t-tests on per-replicate quadrant fractions, reported as the difference in percentage points with a 95% confidence interval and BH-adjusted across the four (compositional) quadrants; the cell-level chi-square is summarized by Cramér's V only.</p>
+        <p><strong>Statistical framework:</strong> All marker intensities enter EpiFlow arcsinh-transformed (OMIQ export) and every statistic below is computed on that scale. Overview marker summaries are box plots (Q1–Q3; whiskers 5th–95th percentile; dot = mean) per marker and level of the chosen split variable, each with its n cells and n replicates. Violin plots are drawn as small multiples, one panel per marker with a shared group order, on the imported arcsinh scale or standardized per marker (median / MAD); the replicate-means Welch t runs per panel and BH correction is applied within each panel, not across panels. Linear mixed models (LMM; <code>value ~ group + (1|replicate)</code>) were used to test per-marker differences while accounting for cell-level nesting within biological replicates. An omnibus F-test assessed the overall effect of group, and all pairwise contrasts were estimated from the model with Satterthwaite degrees of freedom (emmeans), each reported with a 95% t interval on its own df. Rows whose Satterthwaite df exceed the replicate-level design df (samples − groups) are flagged: there the replicate variance is small relative to cell variance (low ICC), so the model draws precision from cells and the row should be interpreted with caution. Distribution shifts were additionally quantified by the 1D Earth Mover's Distance (Wasserstein-1, normalized to the pooled inter-quartile range; Orlova et al., PLOS ONE 2016); for replicate-level inference, per-replicate signed EMD relative to the reference group was compared by a Wilcoxon rank-sum test (two groups) or a Kruskal-Wallis test with pairwise Wilcoxon post-hoc tests (three or more groups). P-values were corrected for multiple comparisons using the Benjamini-Hochberg (BH) procedure. Effect sizes are reported as d = LMM β / cell-level pooled SD (arcsinh units) alongside p-values; no confidence interval is given for d — the interval shown on the forest plot is on β. The forest plot shows every marker's β with its 95% interval; the BH-adjusted p-values are in the Statistics table. Cell-level tests (KS, Wilcoxon, Fisher's exact, chi-square) are provided as exploratory metrics and should not be used for inferential claims given pseudoreplication. Quadrant-gate frequencies were compared between groups by Welch t-tests on per-replicate quadrant fractions, reported as the difference in percentage points with a 95% confidence interval and BH-adjusted across the four (compositional) quadrants; the cell-level chi-square is summarized by Cramér's V only.</p>
         <p><strong>Positivity analysis:</strong> Gaussian Mixture Model (GMM) thresholding, with the number of components selected by the Bayesian Information Criterion (BIC), was used to determine marker positivity. Replicate-level fraction-positive comparisons serve as the primary inference — a t-test for two groups, or one-way ANOVA with Tukey HSD post-hoc tests for three or more groups; cell-level distribution tests are flagged as exploratory.</p>
         <p><strong>Differential correlation:</strong> Within each biological replicate, marker-pair correlations (Pearson or Spearman) were computed across cells and Fisher z-transformed (z = atanh r); groups were compared by a Welch t-test on z across replicates for every group pair. Δz with its 95% CI is the tested effect; Δr = tanh(mean z) difference is reported descriptively without an interval; p-values were BH-corrected across all group and marker pairs in one family. Groups with fewer than two replicates are not estimable. Correlations across a mixed population can reflect composition rather than co-regulation (Aarts et al. 2014) and were read within strata.</p>
         <p><strong>Machine learning and diagnostic assessment:</strong> Random Forest, Gradient Boosted Models (xgboost), and LDA were used for classification. Diagnostic accuracy was estimated by grouped cross-validation of an LDA classifier holding out whole biological samples (leave-one-sample-out up to 10 samples, grouped 5-fold above; majority vote per sample; exact binomial 95% confidence interval on the number of samples). Multivariate differences between per-replicate mean H3-PTM profiles were tested by exact PERMANOVA (Anderson 2001, Austral Ecology 26:32-46) with R² as the effect size; the smallest attainable p is 1 over the number of distinct label arrangements (0.10 for 3 vs 3 replicates). Cell-level classification accuracy and any cell-level multivariate test are exploratory: cells from one sample fall in both training and test folds, so they do not measure generalization to a new sample.</p>
@@ -4523,7 +4583,7 @@ ${sections.join('\n')}
     const year = new Date().getFullYear();
     const date = new Date().toISOString().slice(0, 10);
     const citation = `EpiFlow D3: A spectral flow cytometry analysis platform for multiparametric histone H3 post-translational modification profiling. Serrano Lab, Center for Regenerative Medicine (CReM), Boston University. https://serranolab.github.io/online/. Accessed ${date}.`;
-    const methods = `Spectral flow cytometry data were analyzed using EpiFlow D3 ${this.version ? 'v' + this.version : ''} (Serrano Lab, Center for Regenerative Medicine, Boston University). Multiparametric histone H3 post-translational modification (PTM) profiles were measured per cell; intensities were arcsinh-transformed before import and analyzed on that scale. Marker summaries are box plots (Q1–Q3; whiskers 5th–95th percentile; dot = mean) per marker and level, with n cells and n replicates. Violin small multiples show one panel per marker; their replicate-means Welch t runs per panel with BH within panel, not across panels. Between-group comparisons used linear mixed models (LMM; value ~ group + (1|replicate)) to account for cell-level nesting within biological replicates; an omnibus F-test assessed the overall effect of group, and all pairwise contrasts were estimated from the model with Satterthwaite degrees of freedom (emmeans), each with a 95% t interval on its own df; rows whose Satterthwaite df exceed the replicate-level design df (samples − groups) are flagged. Effect sizes are reported as d = LMM β / cell-level pooled SD (arcsinh units), without a confidence interval; forest and volcano plots show β in arcsinh units, the volcano against −log₁₀ of the BH-adjusted p. Distribution shifts are quantified by the 1D Earth Mover's Distance (Wasserstein-1) normalized to the pooled inter-quartile range, following Orlova et al. (PLOS ONE 2016); for replicate-level inference, per-replicate signed EMD relative to the reference group was compared across conditions using a Wilcoxon rank-sum test (two groups) or a Kruskal-Wallis test with pairwise Wilcoxon post-hoc tests (three or more groups). Marker positivity was determined by Gaussian Mixture Model (GMM) thresholding, with the number of components selected by the Bayesian Information Criterion (BIC); fraction-positive was compared at the replicate level using a t-test (two groups) or one-way ANOVA with Tukey HSD post-hoc tests (three or more groups). Diagnostic accuracy was estimated by grouped cross-validation of an LDA classifier holding out whole biological samples (leave-one-sample-out up to 10 samples, grouped 5-fold above), scored as samples called correctly by majority vote with an exact binomial 95% confidence interval. Differential correlation was tested at the replicate level: marker-pair correlations were computed within each replicate, Fisher z-transformed, and compared between groups by a Welch t-test on z (Δz with 95% CI; Δr reported descriptively); correlations were read within strata because mixed populations can produce composition artifacts (Aarts et al. 2014). All p-values were corrected for multiple comparisons using the Benjamini-Hochberg procedure.`;
+    const methods = `Spectral flow cytometry data were analyzed using EpiFlow D3 ${this.version ? 'v' + this.version : ''} (Serrano Lab, Center for Regenerative Medicine, Boston University). Multiparametric histone H3 post-translational modification (PTM) profiles were measured per cell; intensities were arcsinh-transformed before import and analyzed on that scale. Marker summaries are box plots (Q1–Q3; whiskers 5th–95th percentile; dot = mean) per marker and level, with n cells and n replicates. Violin small multiples show one panel per marker; their replicate-means Welch t runs per panel with BH within panel, not across panels. Between-group comparisons used linear mixed models (LMM; value ~ group + (1|replicate)) to account for cell-level nesting within biological replicates; an omnibus F-test assessed the overall effect of group, and all pairwise contrasts were estimated from the model with Satterthwaite degrees of freedom (emmeans), each with a 95% t interval on its own df; rows whose Satterthwaite df exceed the replicate-level design df (samples − groups) are flagged. Effect sizes are reported as d = LMM β / cell-level pooled SD (arcsinh units), without a confidence interval; forest plots show β in arcsinh units with 95% intervals. Distribution shifts are quantified by the 1D Earth Mover's Distance (Wasserstein-1) normalized to the pooled inter-quartile range, following Orlova et al. (PLOS ONE 2016); for replicate-level inference, per-replicate signed EMD relative to the reference group was compared across conditions using a Wilcoxon rank-sum test (two groups) or a Kruskal-Wallis test with pairwise Wilcoxon post-hoc tests (three or more groups). Marker positivity was determined by Gaussian Mixture Model (GMM) thresholding, with the number of components selected by the Bayesian Information Criterion (BIC); fraction-positive was compared at the replicate level using a t-test (two groups) or one-way ANOVA with Tukey HSD post-hoc tests (three or more groups). Diagnostic accuracy was estimated by grouped cross-validation of an LDA classifier holding out whole biological samples (leave-one-sample-out up to 10 samples, grouped 5-fold above), scored as samples called correctly by majority vote with an exact binomial 95% confidence interval. Differential correlation was tested at the replicate level: marker-pair correlations were computed within each replicate, Fisher z-transformed, and compared between groups by a Welch t-test on z (Δz with 95% CI; Δr reported descriptively); correlations were read within strata because mixed populations can produce composition artifacts (Aarts et al. 2014). All p-values were corrected for multiple comparisons using the Benjamini-Hochberg procedure.`;
 
     const modal = document.createElement('div');
     modal.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.7);z-index:10000;display:flex;align-items:center;justify-content:center;';
@@ -4815,7 +4875,6 @@ ${sections.join('\n')}
       { id: 'ridge-chart', title: 'Ridge plots', icon: 'fa-chart-area' },
       { id: 'violin-chart', title: 'Violin plots', icon: 'fa-chart-bar' },
       { id: 'forest-chart', title: 'Forest plot (LMM)', icon: 'fa-chart-line' },
-      { id: 'volcano-chart', title: 'Volcano plot', icon: 'fa-chart-line' },
       { id: 'cellcycle-chart', title: 'Cell cycle analysis', icon: 'fa-sync-alt' },
       { id: 'correlation-chart', title: 'Correlation heatmap', icon: 'fa-th' },
       { id: 'corr-diff-chart', title: 'Differential correlation', icon: 'fa-grip-horizontal' },

@@ -12,6 +12,11 @@ docker-compose.override.yml
 iPER_*.rds
 /npc_*.csv
 /OMIQ/
+# dTAG titration and Exp 123 PBMC titration fixtures (N1 / N2 / R47):
+# unpublished data, never tracked. Built by tools/make_omiq_fixtures.R; without
+# them their test blocks print [SKIP].
+/tests/fixtures/omiq/dtag_*
+/tests/fixtures/omiq/exp123_*
 # Installer backups
 api/R/*.bak.*
 # Titration installer scaffolding (endpoints now live in plumber.R)

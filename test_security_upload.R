@@ -1,7 +1,7 @@
 # test_security_upload.R
 # Run from the repo root:   Rscript test_security_upload.R
-# Blocks 1-6 run in-process; block 7 needs the local API (LOCAL_DEV.md) and
-# prints [SKIP] without it.
+# Blocks 1-6 and 8 run in-process; block 7 needs the local API (LOCAL_DEV.md)
+# and prints [SKIP] without it, or with EPIFLOW_TEST_INPROCESS_ONLY=1 (S8).
 #
 # S1 session ids independent of R's RNG · S2 no formula built from strings ·
 # U3 gzip round trip with a size bound · U4 fread = read.csv on the NPC
@@ -67,20 +67,34 @@ check(omiq_scaling_row("PE-A___Pax6", sc)$cofactor == 1000, "literal Primary___S
 r <- omiq_scaling_row("FxCycleViolet-A___DNA", sc); check(nrow(r) == 1 && r$secondary == "DNA Content", "secondary label differs: matched on the primary name")
 check(nrow(omiq_scaling_row("X-A___c", sc)) == 0, "ambiguous primary (two rows) is not matched")
 check(nrow(omiq_scaling_row("Nope-A___Z", sc)) == 0, "absent channel returns zero rows (in_scaling_csv FALSE)")
-real <- omiq_scaling(file.path(FIX, list.files(FIX, pattern = "caling.*\\.csv$")[1]))
+real <- omiq_scaling(file.path(FIX, "npc_scaling.csv"))   # named: the folder can also hold the git-ignored dTAG fixture
 ch <- omiq_channels(ref); ch <- ch[ch$role %in% c("h3", "phenotypic", "dna", "ph3"), ]
 check(all(vapply(ch$column, function(co) nrow(omiq_scaling_row(co, real)) == 1, logical(1))), "every NPC fixture channel still finds its Scaling row")
 
 cat("\n--- 7. over HTTP (local API) ---\n")
 BASE <- Sys.getenv("EPIFLOW_API", "http://localhost:8000")
-up <- requireNamespace("httr", quietly = TRUE) && !inherits(try(httr::GET(paste0(BASE, "/api/health"), httr::timeout(3)), silent = TRUE), "try-error")
-if (!up) cat("  [SKIP] API not reachable at", BASE, "\n") else {
+# S8: tools/predeploy_check.sh runs blocks 1-6 inside the built image, where no API is listening.
+inproc_only <- identical(Sys.getenv("EPIFLOW_TEST_INPROCESS_ONLY"), "1")
+up <- !inproc_only && requireNamespace("httr", quietly = TRUE) && !inherits(try(httr::GET(paste0(BASE, "/api/health"), httr::timeout(3)), silent = TRUE), "try-error")
+if (inproc_only) cat("  [SKIP] EPIFLOW_TEST_INPROCESS_ONLY=1 (pre-deploy check inside the image)\n") else if (!up) cat("  [SKIP] API not reachable at", BASE, "\n") else {
   h <- httr::content(httr::GET(paste0(BASE, "/api/health")))
   check(is.null(h$r_version) && identical(h$status, "ok"), sprintf("health answers (version %s) without the R version", h$version))
   ex <- function() httr::content(httr::POST(paste0(BASE, "/api/example"), body = list(preset = "ipsc_npc"), encode = "json", httr::timeout(120)))$session_id
   e1 <- ex(); e2 <- ex()
   check(is.character(e1) && !identical(e1, e2) && grepl("^ex_[0-9a-f]{32}$", e1), "two demo sessions get different ids")
 }
+
+cat("\n--- 8. S8: the pre-deploy check script ---\n")
+sh <- readLines("tools/predeploy_check.sh", warn = FALSE)
+hs <- function(s) any(grepl(s, sh, fixed = TRUE))
+check(hs("set -euo pipefail") && hs('docker compose build "$SERVICE" || fail "build"') && hs('RUN_UID="${EPIFLOW_API_UID:-10001}"') && hs('--user "$RUN_UID"'),
+      "predeploy_check.sh: fails fast, builds the image, runs as uid 10001")
+check(hs('source("helpers.R"); source("import.R")') && hs('generate_session_id("s_")') && hs("EPIFLOW_TEST_INPROCESS_ONLY=1 Rscript test_security_upload.R") && sum(grepl("|| fail ", sh, fixed = TRUE)) == 4 && hs("exit 1"),
+      "it sources helpers.R and import.R, calls generate_session_id(), runs this script's in-process blocks, and every step exits non-zero on failure")
+check(!hs("compose up") || all(grepl("^#|printf|Do not run", sh[grepl("compose up", sh, fixed = TRUE)])), "it never starts or restarts the service itself")
+check(identical(unname(Sys.which("bash")) == "", FALSE) && system2("bash", c("-n", "tools/predeploy_check.sh")) == 0, "bash -n: the script parses")
+ho <- readLines("HANDOFF.md", warn = FALSE); i1 <- grep("git pull --ff-only origin main", ho, fixed = TRUE)[1]; i2 <- grep("bash tools/predeploy_check.sh", ho, fixed = TRUE)[1]; i3 <- grep("docker compose up -d --build", ho, fixed = TRUE)
+check(!is.na(i2) && i1 < i2 && any(i3 > i2 & i3 < i2 + 3), "HANDOFF.md deploy flow: pull, then predeploy_check.sh, then docker compose up")
 
 cat(sprintf("\n%s\n", if (failures == 0) "ALL PASS" else sprintf("%d FAILURE(S)", failures)))
 quit(status = if (failures == 0) 0 else 1)
