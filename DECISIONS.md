@@ -1770,6 +1770,17 @@ Rejected alternative. Keeping the tab with corrected wording (R20 already did th
 Backing. Decision of 2 Dec 2026.
 Verification. `test_labels.R`, block "L4 + R20 forest labels; R50a no Volcano tab": the file is deleted and no frontend file, Methods text or source doc mentions a volcano or the 0.1 rule. Browser: the tab bar has no Volcano; All Markers draws the table, forest plot and marker heatmap with no JS error.
 
+## S8 — Pre-deploy check: the built image is tested as the container's user before `docker compose up`
+Status: done (2026-12-02), not yet run (no Docker on the development Mac); first run is on the droplet
+
+What changes. `tools/predeploy_check.sh`, run on the droplet after `git pull --ff-only origin main` and before `docker compose up -d --build`. It builds the api image, then inside it, as uid 10001: sources `helpers.R` and `import.R` from the image's own `/app/R`; calls `generate_session_id()` twice and checks format and inequality; runs the in-process blocks of `test_security_upload.R` with the repo mounted read-only (`EPIFLOW_TEST_INPROCESS_ONLY=1` skips the HTTP block). Any failing step prints its name and exits 1. The running service is not touched. HANDOFF.md's deploy flow has the line.
+Benefit. A function that works on macOS and fails in the Linux container, or as an unprivileged user, is caught before the container that serves users is replaced.
+Cost. One extra image build per deploy (cached layers make the following `up --build` fast). `docker compose run` creates the compose network if it does not exist.
+Limits. It covers what those blocks cover: session ids, gzip, the parser, the cache, session eviction, the Scaling lookup. It does not start the API or run the HTTP suites.
+Rejected alternative. Running the whole test suite in the image (needs fixtures, V8, Chrome and a live API); a CI service (none is set up for this repo).
+Backing. 1.7.1 passed on macOS and could not create a session in production (S1 follow-up, 1 Dec 2026).
+Verification. `test_security_upload.R` block 8 (static: the steps, the uid, non-zero exits, `bash -n`, the HANDOFF line). On the droplet: the script ends with "PREDEPLOY CHECK PASSED".
+
 ---
 
 ## Template for the next entry

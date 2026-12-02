@@ -12,9 +12,12 @@
 - Deploy flow (always; never `git checkout <tag>` on the droplet):
   ```bash
   cd /opt/epiflow-d3 && git pull --ff-only origin main
+  bash tools/predeploy_check.sh       # S8: builds the image and tests it as uid 10001; stop here if it exits non-zero
   docker compose up -d --build        # only when api/R/ or the Dockerfile changed
   curl -s http://127.0.0.1:8000/api/health
   ```
+  The check exists because 1.7.1 passed every test on macOS and failed in the
+  Linux container (DECISIONS S1 follow-up, S8). It does not restart anything.
 - `EPIFLOW_CORES=1` in both compose files (R31) until the `docker stats`
   memory check on the 416k file. The import job forks one child per run
   (`parallel::mcparallel`), independent of that setting.
